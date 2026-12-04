@@ -7,6 +7,7 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.renderpearl.backend.opengl.GlDebug;
 import net.caffeinemc.mods.sodium.api.vertex.serializer.VertexSerializerRegistry;
 import net.irisshaders.iris.backend.RenderBackend;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.compat.dh.DHCompat;
 import net.irisshaders.iris.config.IrisConfig;
 import net.irisshaders.iris.gl.GLDebug;
@@ -573,6 +574,7 @@ public class Iris {
 	}
 
 	public static void reload() throws IOException {
+		long benchStart = IrisBench.ENABLED ? System.nanoTime() : 0L;
 		// allows shaderpacks to be changed at runtime
 		irisConfig.initialize();
 
@@ -589,6 +591,9 @@ public class Iris {
 		// https://github.com/IrisShaders/Iris/issues/1330
 		if (Minecraft.getInstance().level != null) {
 			Iris.getPipelineManager().preparePipeline(Iris.getCurrentDimension());
+		}
+		if (IrisBench.ENABLED) {
+			IrisBench.recordEvent("shader_reload", irisConfig != null ? irisConfig.getShaderPackName().orElse("none") : "none", System.nanoTime() - benchStart);
 		}
 	}
 
