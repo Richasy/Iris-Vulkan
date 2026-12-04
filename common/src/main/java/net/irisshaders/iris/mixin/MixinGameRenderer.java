@@ -3,6 +3,7 @@ package net.irisshaders.iris.mixin;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.irisshaders.iris.Iris;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.gui.screen.ShaderPackScreen;
 import net.irisshaders.iris.pipeline.WorldRenderingPipeline;
 import net.irisshaders.iris.uniforms.CapturedRenderingState;
@@ -35,10 +36,20 @@ public class MixinGameRenderer {
 
 	@Inject(method = "render", at = @At("HEAD"))
 	private void iris$startFrame(CallbackInfo ci) {
+		if (IrisBench.ENABLED) {
+			IrisBench.onFrameStart();
+		}
 		// This allows certain functions like float smoothing to function outside a world.
 		CapturedRenderingState.INSTANCE.setRealTickDelta(this.minecraft.getDeltaTracker().getGameTimeDeltaPartialTick(true));
 		SystemTimeUniforms.COUNTER.beginFrame();
 		SystemTimeUniforms.TIMER.beginFrame(Util.getNanos());
+	}
+
+	@Inject(method = "render", at = @At("TAIL"))
+	private void iris$endFrame(CallbackInfo ci) {
+		if (IrisBench.ENABLED) {
+			IrisBench.onFrameEnd(this.minecraft);
+		}
 	}
 
 	@Inject(method = "<init>", at = @At("TAIL"))
@@ -70,9 +81,19 @@ public class MixinGameRenderer {
 		instance.submitHandsWithItems(frameInterp, poseStack, submitNodeCollector, playerState, state);
 	}
 
+	@Inject(method = "renderLevel", at = @At("HEAD"))
+	private void iris$startLevel(CallbackInfo ci) {
+		if (IrisBench.ENABLED) {
+			IrisBench.onLevelStart();
+		}
+	}
+
 	@Inject(method = "renderLevel", at = @At("TAIL"))
 	private void iris$runColorSpace(CallbackInfo ci) {
 		Iris.getPipelineManager().getPipeline().ifPresent(WorldRenderingPipeline::finalizeGameRendering);
+		if (IrisBench.ENABLED) {
+			IrisBench.onLevelEnd();
+		}
 	}
 
 }

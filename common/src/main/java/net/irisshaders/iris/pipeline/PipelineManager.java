@@ -1,6 +1,7 @@
 package net.irisshaders.iris.pipeline;
 
 import net.irisshaders.iris.Iris;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.compat.dh.DHCompat;
 import net.irisshaders.iris.shaderpack.materialmap.NamespacedId;
 import net.irisshaders.iris.shaderpack.materialmap.WorldRenderingSettings;
@@ -29,7 +30,11 @@ public class PipelineManager {
 			SystemTimeUniforms.TIMER.reset();
 
 			Iris.logger.info("Creating pipeline for dimension {}", currentDimension);
+			long benchStart = IrisBench.ENABLED ? System.nanoTime() : 0L;
 			pipeline = pipelineFactory.apply(currentDimension);
+			if (IrisBench.ENABLED) {
+				IrisBench.recordEvent("pipeline_create", currentDimension.toString(), System.nanoTime() - benchStart);
+			}
 			pipelinesPerDimension.put(currentDimension, pipeline);
 
 			if (WorldRenderingSettings.INSTANCE.isReloadRequired()) {
