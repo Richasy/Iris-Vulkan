@@ -344,7 +344,10 @@ public class IrisPipelines {
 
 	public static void assignPipeline(RenderPipeline pipeline, ShaderKey programId) {
 		if (programId.isShadow()) {
-			throw new IllegalArgumentException("Cannot assign shadow shader " + programId + " to main pipeline " + pipeline.getLocation());
+			Iris.logger.warn("Mod attempted to assign shadow shader {} to main pipeline {} via assignPipeline; redirecting to assignPipelineShadow",
+				programId, pipeline.getLocation());
+			assignPipelineShadow(pipeline, programId);
+			return;
 		}
 
 		if (coreShaderMap.containsKey(pipeline)) {
