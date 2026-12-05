@@ -167,9 +167,14 @@ public class PBRAtlasTexture extends AbstractTexture implements PBRDumpable {
 	public void clearTextureData() {
 		this.sprites.forEach(TextureAtlasSprite::close);
 		this.sprites = List.of();
+		this.animatedTexturesStates.forEach(SpriteContents.AnimationState::close);
 		this.animatedTexturesStates = List.of();
 		this.texturesByName = Map.of();
 		this.missingSprite = null;
+		if (this.spriteUbos != null) {
+			this.spriteUbos.close();
+			this.spriteUbos = null;
+		}
 	}
 
 	public void upload(int atlasWidth, int atlasHeight, int mipLevel) {
@@ -349,10 +354,12 @@ public class PBRAtlasTexture extends AbstractTexture implements PBRDumpable {
 		for (GpuTextureView gpuTextureView : this.mipViews) {
 			gpuTextureView.close();
 		}
+		this.mipViews = new GpuTextureView[0];
 
 		for (SpriteContents.AnimationState animationState : this.animatedTexturesStates) {
 			animationState.close();
 		}
+		this.animatedTexturesStates = List.of();
 
 		if (this.spriteUbos != null) {
 			this.spriteUbos.close();
