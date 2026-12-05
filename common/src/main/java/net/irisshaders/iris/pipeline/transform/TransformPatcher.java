@@ -101,11 +101,19 @@ public class TransformPatcher {
 	private static final Map<ProgramCacheKey, PatchedShader> programCache = new LRUCache<>(256);
 	private static final List<String> internalPrefixes = List.of("iris_", "irisMain", "moj_import");
 	private static final Pattern versionPattern = Pattern.compile("#version\\s+(\\d+)", Pattern.DOTALL);
-	private static final EnumASTTransformer<Parameters, PatchShaderType> transformer;
+	private static volatile EnumASTTransformer<Parameters, PatchShaderType> transformer;
 	static Logger LOGGER = LogManager.getLogger(TransformPatcher.class);
 
-	static {
-		transformer = new EnumASTTransformer<>(PatchShaderType.class) {
+	private static EnumASTTransformer<Parameters, PatchShaderType> getTransformer() {
+		var instance = transformer;
+		if (instance != null) {
+			return instance;
+		}
+		synchronized (TransformPatcher.class) {
+			if (transformer != null) {
+				return transformer;
+			}
+			var created = new EnumASTTransformer<Parameters, PatchShaderType>(PatchShaderType.class) {
 			{
 				setRootSupplier(RootSupplier.PREFIX_UNORDERED_ED_EXACT);
 				setParsingCacheStrategy(ParsingCacheStrategy.TWO_TIER);
@@ -120,12 +128,12 @@ public class TransformPatcher {
 					throw new IllegalArgumentException(
 						"No #version directive found in source code! See debugging.md for more information.");
 				}
-				transformer.getLexer().version = Version.fromNumber(Integer.parseInt(matcher.group(1)));
+				this.getLexer().version = Version.fromNumber(Integer.parseInt(matcher.group(1)));
 
 				return super.parseTranslationUnit(rootInstance, input);
 			}
 		};
-		transformer.setTransformation((trees, parameters) -> {
+		created.setTransformation((trees, parameters) -> {
 			for (PatchShaderType type : PatchShaderType.values()) {
 				TranslationUnit tree = trees.get(type);
 				if (tree == null) {
@@ -151,7 +159,7 @@ public class TransformPatcher {
 					if (Objects.requireNonNull(
 						parameters.patch) == Patch.COMPUTE) {// we can assume the version is at least 400 because it's a compute shader
 						versionStatement.profile = Profile.CORE;
-						CommonTransformer.transform(transformer, tree, root, parameters, true);
+						CommonTransformer.transform(created, tree, root, parameters, true);
 					} else {// handling of Optifine's special core profile mode
 						boolean isLine = (parameters.patch == Patch.VANILLA && ((VanillaParameters) parameters).isLines());
 
@@ -163,21 +171,21 @@ public class TransformPatcher {
 
 							switch (parameters.patch) {
 								case COMPOSITE:
-									CompositeCoreTransformer.transform(transformer, tree, root, parameters);
+									CompositeCoreTransformer.transform(created, tree, root, parameters);
 									break;
 								case SODIUM:
 									SodiumParameters sodiumParameters = (SodiumParameters) parameters;
-									SodiumCoreTransformer.transform(transformer, tree, root, sodiumParameters);
+									SodiumCoreTransformer.transform(created, tree, root, sodiumParameters);
 									break;
 								case VANILLA:
-									VanillaCoreTransformer.transform(transformer, tree, root, (VanillaParameters) parameters);
+									VanillaCoreTransformer.transform(created, tree, root, (VanillaParameters) parameters);
 									break;
 								default:
 									throw new UnsupportedOperationException("Unknown patch type: " + parameters.patch);
 							}
 
 							if (parameters.type == PatchShaderType.FRAGMENT) {
-								CompatibilityTransformer.transformFragmentCore(transformer, tree, root, parameters);
+								CompatibilityTransformer.transformFragmentCore(created, tree, root, parameters);
 							}
 						} else {
 							// patch the version number to at least 330
@@ -188,56 +196,59 @@ public class TransformPatcher {
 
 							switch (parameters.patch) {
 								case COMPOSITE:
-									CompositeTransformer.transform(transformer, tree, root, parameters);
+									CompositeTransformer.transform(created, tree, root, parameters);
 									break;
 								case SODIUM:
 									SodiumParameters sodiumParameters = (SodiumParameters) parameters;
-									SodiumTransformer.transform(transformer, tree, root, sodiumParameters);
+									SodiumTransformer.transform(created, tree, root, sodiumParameters);
 									break;
 								case VANILLA:
-									VanillaTransformer.transform(transformer, tree, root, (VanillaParameters) parameters);
+									VanillaTransformer.transform(created, tree, root, (VanillaParameters) parameters);
 									break;
 								case DH_TERRAIN:
-									DHTerrainTransformer.transform(transformer, tree, root, parameters);
+									DHTerrainTransformer.transform(created, tree, root, parameters);
 									break;
 								case DH_GENERIC:
-									DHGenericTransformer.transform(transformer, tree, root, parameters);
+									DHGenericTransformer.transform(created, tree, root, parameters);
 									break;
 								default:
 									throw new UnsupportedOperationException("Unknown patch type: " + parameters.patch);
 							}
 						}
 					}
-					CommonTransformer.transformTextureFunctions(transformer, root);
-					GlintTransformer.transform(transformer, tree, root, parameters);
-					TextureTransformer.transform(transformer, tree, root, parameters.getTextureStage(), parameters.getTextureMap());
-					CommonTransformer.transformDepth(transformer, tree, root, parameters);
-					CompatibilityTransformer.transformEach(transformer, tree, root, parameters);
+					CommonTransformer.transformTextureFunctions(created, root);
+					GlintTransformer.transform(created, tree, root, parameters);
+					TextureTransformer.transform(created, tree, root, parameters.getTextureStage(), parameters.getTextureMap());
+					CommonTransformer.transformDepth(created, tree, root, parameters);
+					CompatibilityTransformer.transformEach(created, tree, root, parameters);
 				});
 			}
 
 			if (parameters.patch == Patch.DH_TERRAIN) {
-				DHTerrainTransformer.transformGrouped(transformer, trees);
+				DHTerrainTransformer.transformGrouped(created, trees);
 			}
-			GlintTransformer.transformGrouped(transformer, trees, parameters);
+			GlintTransformer.transformGrouped(created, trees, parameters);
 
 			// the compatibility transformer does a grouped transformation
-			CompatibilityTransformer.transformGrouped(transformer, trees, parameters);
+			CompatibilityTransformer.transformGrouped(created, trees, parameters);
 
 			if (IrisLimits.VK_CONFORMANCE) {
-				LayoutTransformer.transformGrouped(transformer, trees, true);
-				VulkanResourceTransformer.transform(transformer, trees);
+				LayoutTransformer.transformGrouped(created, trees, true);
+				VulkanResourceTransformer.transform(created, trees);
 			}
-			CommonTransformer.transformDepthPosition(transformer, trees, parameters);
+			CommonTransformer.transformDepthPosition(created, trees, parameters);
 		});
-		transformer.setTokenFilter(parseTokenFilter);
+		created.setTokenFilter(parseTokenFilter);
+		transformer = created;
+		return created;
+		}
 	}
 
 	private static Map<PatchShaderType, String> transformInternal(String name, Map<PatchShaderType, String> inputs, Parameters parameters) {
 		try {
 			// set shader name
 			parameters.name = name;
-			return transformer.transform(inputs, parameters);
+			return getTransformer().transform(inputs, parameters);
 		} catch (TransformationException | ParsingException | IllegalStateException | IllegalArgumentException e) {
 			// print the offending programs and rethrow to stop the loading process
 			ShaderPrinter.printProgram("errored_" + name).addSources(inputs).print();
@@ -253,18 +264,28 @@ public class TransformPatcher {
 		}
 
 		// check if this has been cached
-		CacheKey key;
+		CacheKey key = null;
 		Map<PatchShaderType, String> result = null;
 		if (useCache) {
 			key = new CacheKey(parameters, name, vertex, geometry, tessControl, tessEval, fragment);
-			if (cache.containsKey(key)) {
-				result = cache.get(key);
-			}
+			result = cache.get(key);
 		}
 
 		// if there is no cache result, transform the shaders
 		if (result == null) {
-			transformer.setPrintType(Iris.getIrisConfig().areDebugOptionsEnabled() ? PrintType.INDENTED : PrintType.SIMPLE);
+			boolean debugPrint = Iris.getIrisConfig() != null && Iris.getIrisConfig().areDebugOptionsEnabled();
+			var diskHash = useCache
+				? TransformDiskCache.hashStage1(key.zZeroToOne, key.shadow, debugPrint, parameters,
+					vertex, geometry, tessControl, tessEval, fragment, null)
+				: null;
+			if (diskHash != null) {
+				result = TransformDiskCache.loadStage1(diskHash);
+				if (result != null) {
+					cache.put(key, result);
+					return result;
+				}
+			}
+			getTransformer().setPrintType(debugPrint ? PrintType.INDENTED : PrintType.SIMPLE);
 			EnumMap<PatchShaderType, String> inputs = new EnumMap<>(PatchShaderType.class);
 			inputs.put(PatchShaderType.VERTEX, vertex);
 			inputs.put(PatchShaderType.GEOMETRY, geometry);
@@ -275,6 +296,7 @@ public class TransformPatcher {
 			result = transformInternal(name, inputs, parameters);
 			if (useCache) {
 				cache.put(key, result);
+				TransformDiskCache.saveStage1(diskHash, result);
 			}
 		}
 		return result;
@@ -287,24 +309,35 @@ public class TransformPatcher {
 		}
 
 		// check if this has been cached
-		CacheKey key;
+		CacheKey key = null;
 		Map<PatchShaderType, String> result = null;
 		if (useCache) {
 			key = new CacheKey(parameters, name, compute);
-			if (cache.containsKey(key)) {
-				result = cache.get(key);
-			}
+			result = cache.get(key);
 		}
 
 		// if there is no cache result, transform the shaders
 		if (result == null) {
-			transformer.setPrintType(Iris.getIrisConfig().areDebugOptionsEnabled() ? PrintType.INDENTED : PrintType.SIMPLE);
+			boolean debugPrint = Iris.getIrisConfig() != null && Iris.getIrisConfig().areDebugOptionsEnabled();
+			var diskHash = useCache
+				? TransformDiskCache.hashStage1(key.zZeroToOne, key.shadow, debugPrint, parameters,
+					null, null, null, null, null, compute)
+				: null;
+			if (diskHash != null) {
+				result = TransformDiskCache.loadStage1(diskHash);
+				if (result != null) {
+					cache.put(key, result);
+					return result;
+				}
+			}
+			getTransformer().setPrintType(debugPrint ? PrintType.INDENTED : PrintType.SIMPLE);
 			EnumMap<PatchShaderType, String> inputs = new EnumMap<>(PatchShaderType.class);
 			inputs.put(PatchShaderType.COMPUTE, compute);
 
 			result = transformInternal(name, inputs, parameters);
 			if (useCache) {
 				cache.put(key, result);
+				TransformDiskCache.saveStage1(diskHash, result);
 			}
 		}
 		return result;
@@ -326,8 +359,18 @@ public class TransformPatcher {
 		var key = new ProgramCacheKey(Map.copyOf(inputs), samplers, buffers, storageImages,
 			outputs == null ? null : outputs.outputLocations(), outputs == null ? 0 : outputs.attachmentCount(),
 			uniforms.registeredUniforms(), uniforms.plan(), vulkan);
-		var result = programCache.computeIfAbsent(key, unused -> VulkanShaderPatcher.patch(key.sources(), key.samplers(), outputs,
-			key.registered()::contains, key.uniforms(), key.vulkan(), key.buffers(), key.storageImages()));
+		var result = programCache.get(key);
+		if (result == null) {
+			var diskHash = useCache ? TransformDiskCache.hashProgram(key.sources(), key.samplers(), key.buffers(),
+				key.storageImages(), key.outputs(), key.attachmentCount(), key.registered(), key.uniforms(), key.vulkan()) : null;
+			result = TransformDiskCache.loadPatchedShader("s2", diskHash, samplers);
+			if (result == null) {
+				result = VulkanShaderPatcher.patch(key.sources(), key.samplers(), outputs,
+					key.registered()::contains, key.uniforms(), key.vulkan(), key.buffers(), key.storageImages());
+				TransformDiskCache.savePatchedShader("s2", diskHash, result);
+			}
+			programCache.put(key, result);
+		}
 		if (Iris.getIrisConfig() != null && Iris.getIrisConfig().areDebugOptionsEnabled()) {
 			ShaderPrinter.printProgram(name).addSources(result.sources()).print();
 		}
