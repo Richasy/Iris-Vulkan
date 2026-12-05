@@ -21,11 +21,15 @@ public class VulkanShaderCompiler implements AutoCloseable {
 		// Without debug info, optimization also strips SPIR-V names. MoltenVK would otherwise
 		// preserve pack identifiers that collide with Metal built-ins (e.g. length_squared).
 		// yes, this means we literally cannot have debug info on macOS right now.
-		if (Iris.getIrisConfig().areDebugOptionsEnabled() && Util.getPlatform() != Util.OS.OSX) {
+		if (generatesDebugInfo()) {
 			Shaderc.shaderc_compile_options_set_generate_debug_info(this.options);
 		}
 		Shaderc.shaderc_compile_options_set_optimization_level(this.options, Shaderc.shaderc_optimization_level_performance);
 		Shaderc.shaderc_compile_options_set_target_spirv(this.options, Shaderc.shaderc_spirv_version_1_5);
+	}
+
+	public static boolean generatesDebugInfo() {
+		return Iris.getIrisConfig() != null && Iris.getIrisConfig().areDebugOptionsEnabled() && Util.getPlatform() != Util.OS.OSX;
 	}
 
 	public static int stageFlag(PatchShaderType stage) {
