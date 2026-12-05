@@ -272,6 +272,10 @@ public class VulkanResourceTransformer {
 							continue;
 						}
 
+						if (vulkan && block.getBlockName().getName().startsWith("seemore_")) {
+							continue;
+						}
+
 						var dimensions = Glsl.dimensions(root, block.getArraySpecifier());
 						int count = dimensions.stream().reduce(1, Math::multiplyExact);
 						String signature = ASTPrinter.print(PrintType.COMPACT, block.getStructBody()) + dimensions + (Glsl.layout(
@@ -450,8 +454,12 @@ public class VulkanResourceTransformer {
 				if (vulkan) {
 					tree.getRoot().rename("gl_VertexID", "gl_VertexIndex");
 
-					if (!tree.getRoot().identifierIndex.get("gl_InstanceID").isEmpty()) {
+					boolean usesInstanceId = !tree.getRoot().identifierIndex.get("gl_InstanceID").isEmpty();
+					boolean usesBaseInstance = !tree.getRoot().identifierIndex.get("gl_BaseInstanceARB").isEmpty();
+					if (usesInstanceId) {
 						tree.getRoot().replaceReferenceExpressions(parser, "gl_InstanceID", "(gl_InstanceIndex - gl_BaseInstanceARB)");
+					}
+					if (usesInstanceId || usesBaseInstance) {
 						tree.parseAndInjectNode(parser, ASTInjectionPoint.BEFORE_ALL,
 							"#extension GL_ARB_shader_draw_parameters : require\n");
 					}

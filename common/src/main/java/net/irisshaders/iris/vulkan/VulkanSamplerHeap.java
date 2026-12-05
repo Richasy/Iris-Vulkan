@@ -189,6 +189,10 @@ public class VulkanSamplerHeap implements AutoCloseable {
 		return this.sharedLayouts.pipelineSetLayouts(stack, draw);
 	}
 
+	public LongBuffer pipelineSetLayouts(MemoryStack stack, long draw, long extraSet2) {
+		return this.sharedLayouts.pipelineSetLayouts(stack, draw, extraSet2);
+	}
+
 	public void beginFrame(GpuBufferSlice uniforms) {
 		if (uniforms != null) this.frameUniforms = uniforms;
 		var frame = this.frame();

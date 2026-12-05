@@ -280,6 +280,7 @@ public class VulkanShaderPatcher {
 			root.indexBuildSession(() -> {
 				for (var block : root.nodeIndex.getStream(InterfaceBlockDeclaration.class).toList()) {
 					if (!Glsl.hasStorage(block.getTypeQualifier(), StorageType.BUFFER)) continue;
+					if (block.getBlockName().getName().startsWith("seemore_")) continue;
 					var descriptor = descriptors.get(block.getBlockName().getName());
 					int first = descriptor.originalBinding() == null ? 0 : descriptor.originalBinding();
 					var dimensions = Glsl.dimensions(root, block.getArraySpecifier());

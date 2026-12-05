@@ -189,6 +189,11 @@ public class VulkanRenderBackend implements RenderBackend {
 		return new VulkanGraphicsShader(this.getShaderCache(), name, source, resources, uniforms);
 	}
 
+	public GraphicsShader createExternalLodGraphicsShader(String name, PatchedShader source, ProgramSamplers resources,
+		DrawUniforms uniforms, long extraSet2Layout) {
+		return new VulkanGraphicsShader(this.getShaderCache(), name, source, resources, uniforms, extraSet2Layout);
+	}
+
 	@Override
 	public ComputePipeline createComputePipeline(String name, PatchedShader source, ProgramSamplers resources,
 		DrawUniforms uniforms) {
