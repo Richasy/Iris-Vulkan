@@ -382,13 +382,11 @@ public abstract class NormalHelper {
 	private static float computeTangentHandedness(float normalX, float normalY, float normalZ, float edge1x, float edge1y,
 		float edge1z, float edge2x, float edge2y, float edge2z, float deltaU1, float deltaU2, float f, float tangentx, float tangenty,
 		float tangentz) {
-		float bitangentx = f * (-deltaU2 * edge1x + deltaU1 * edge2x);
-		float bitangenty = f * (-deltaU2 * edge1y + deltaU1 * edge2y);
-		float bitangentz = f * (-deltaU2 * edge1z + deltaU1 * edge2z);
-		float bitcoeff = rsqrt(bitangentx * bitangentx + bitangenty * bitangenty + bitangentz * bitangentz);
-		bitangentx *= bitcoeff;
-		bitangenty *= bitcoeff;
-		bitangentz *= bitcoeff;
+		// Only the sign of dot(bitangent, tangent x normal) is needed, so normalizing
+		// the bitangent (scaling by a strictly positive rsqrt) cannot change the sign.
+		float rawBitangentx = -deltaU2 * edge1x + deltaU1 * edge2x;
+		float rawBitangenty = -deltaU2 * edge1y + deltaU1 * edge2y;
+		float rawBitangentz = -deltaU2 * edge1z + deltaU1 * edge2z;
 
 		// predicted bitangent = tangent × normal
 		// Compute the determinant of the following matrix to get the cross product
@@ -404,16 +402,9 @@ public abstract class NormalHelper {
 		float pbitangenty = tangentz * normalX - tangentx * normalZ;
 		float pbitangentz = tangentx * normalY - tangenty * normalX;
 
-		float dot = (bitangentx * pbitangentx) + (bitangenty * pbitangenty) + (bitangentz * pbitangentz);
-		float tangentW;
-
-		if (dot < 0) {
-			tangentW = -1.0F;
-		} else {
-			tangentW = 1.0F;
-		}
-
-		return tangentW;
+		float rawDot = (rawBitangentx * pbitangentx) + (rawBitangenty * pbitangenty) + (rawBitangentz * pbitangentz);
+		float signedDot = f < 0.0f ? -rawDot : rawDot;
+		return signedDot < 0.0f ? -1.0F : 1.0F;
 	}
 
 	private static float rsqrt(float value) {

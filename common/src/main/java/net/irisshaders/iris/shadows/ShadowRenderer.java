@@ -364,8 +364,6 @@ public class ShadowRenderer {
 		RenderBuffers playerBuffers = levelRenderer.getRenderBuffers();
 		levelRenderer.setRenderBuffers(buffers);
 
-		visibleBlockEntities = new ArrayList<>();
-
 		// Create our camera
 		PoseStack modelView = createShadowModelView(this.sunPathRotation, this.intervalSize, nearPlane, farPlane);
 		MODELVIEW = new Matrix4f(modelView.last().pose());
@@ -521,6 +519,7 @@ public class ShadowRenderer {
 			this.levelRenderState.reset();
 
 
+			long benchEntExtractStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 			if (shouldRenderEntities) {
 				extractVisibleEntities(playerCamera, entityFrustumHolder.getFrustum(), Minecraft.getInstance().getDeltaTracker(),
 					levelRenderState);
@@ -529,13 +528,22 @@ public class ShadowRenderer {
 
 				float g = Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false);
 				if (!player.isSpectator() && !player.isInvisible()) {
-					levelRenderState.entityRenderStates.add(Minecraft.getInstance().getEntityRenderDispatcher().extractEntity(player, g));
+					EntityRenderState cachedPlayer = ShadowEntityStateCache.get(player);
+					levelRenderState.entityRenderStates.add(cachedPlayer != null
+						? cachedPlayer
+						: Minecraft.getInstance().getEntityRenderDispatcher().extractEntity(player, g));
 				}
 
 				if (player.getVehicle() != null) {
-					levelRenderState.entityRenderStates.add(
-						Minecraft.getInstance().getEntityRenderDispatcher().extractEntity(player.getVehicle(), g));
+					Entity vehicle = player.getVehicle();
+					EntityRenderState cachedVehicle = ShadowEntityStateCache.get(vehicle);
+					levelRenderState.entityRenderStates.add(cachedVehicle != null
+						? cachedVehicle
+						: Minecraft.getInstance().getEntityRenderDispatcher().extractEntity(vehicle, g));
 				}
+			}
+			if (benchEntExtractStart != 0L) {
+				IrisBench.addTime(IrisBench.T_SHADOW_ENT_EXTRACT, System.nanoTime() - benchEntExtractStart);
 			}
 
 			// Render nearby entities
@@ -546,28 +554,56 @@ public class ShadowRenderer {
 			EntityRenderDispatcher dispatcher = levelRenderer.getEntityRenderDispatcher();
 			RenderSystem.getModelViewStack().identity();
 
+			long benchEntSubmitStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 			renderedShadowEntities = renderEntities(levelRenderer, dispatcher, modelView, tickDelta, entityShadowFrustum, cameraX, cameraY,
 				cameraZ);
+			if (benchEntSubmitStart != 0L) {
+				IrisBench.addTime(IrisBench.T_SHADOW_ENT_SUBMIT, System.nanoTime() - benchEntSubmitStart);
+			}
+			if (IrisBench.ENABLED) {
+				IrisBench.addCount(IrisBench.C_SHADOW_ENTITIES_COUNT, renderedShadowEntities);
+			}
 
 			profiler.popPush("build blockentities");
 
+			long benchBeExtractStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 			if (shouldRenderBlockEntities || shouldRenderLightBlockEntities) {
 				extractVisibleBlockEntities(sodiumWorldRenderer, tickDelta, playerCamera, levelRenderState,
 					!shouldRenderBlockEntities && shouldRenderLightBlockEntities);
 			}
+			if (benchBeExtractStart != 0L) {
+				IrisBench.addTime(IrisBench.T_SHADOW_BE_EXTRACT, System.nanoTime() - benchBeExtractStart);
+			}
 
+			long benchBeSubmitStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 			renderedShadowBlockEntities = renderBlockEntities(levelRenderer, modelView, submitNodeStorage, levelRenderState, playerCamera);
+			if (benchBeSubmitStart != 0L) {
+				IrisBench.addTime(IrisBench.T_SHADOW_BE_SUBMIT, System.nanoTime() - benchBeSubmitStart);
+			}
+			if (IrisBench.ENABLED) {
+				IrisBench.addCount(IrisBench.C_SHADOW_BE_COUNT, renderedShadowBlockEntities);
+			}
 
 			profiler.popPush("draw entities");
 
-			var frame = featureRenderDispatcher.prepareFrame(submitNodeStorage);
-			try (RenderPass renderPass = RenderSystem.getDevice().createCommandEncoder()
-				.createRenderPass(() -> "Terrain", Minecraft.getInstance().gameRenderer.mainRenderTarget().getColorTextureView(),
-					Optional.empty(), Minecraft.getInstance().gameRenderer.mainRenderTarget().getDepthTextureView(),
-					OptionalDouble.empty())) {
-				FeatureRenderDispatcher.renderAllFeatures(renderPass, frame);
+			if (renderedShadowEntities > 0 || renderedShadowBlockEntities > 0 || !submitNodeStorage.getSubmitsPerOrder().isEmpty()) {
+				long benchFeatPrepStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
+				var frame = featureRenderDispatcher.prepareFrame(submitNodeStorage);
+				if (benchFeatPrepStart != 0L) {
+					IrisBench.addTime(IrisBench.T_SHADOW_FEAT_PREP, System.nanoTime() - benchFeatPrepStart);
+				}
+				long benchFeatDrawStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
+				try (RenderPass renderPass = RenderSystem.getDevice().createCommandEncoder()
+					.createRenderPass(() -> "Terrain", Minecraft.getInstance().gameRenderer.mainRenderTarget().getColorTextureView(),
+						Optional.empty(), Minecraft.getInstance().gameRenderer.mainRenderTarget().getDepthTextureView(),
+						OptionalDouble.empty())) {
+					FeatureRenderDispatcher.renderAllFeatures(renderPass, frame);
+				}
+				frame.close();
+				if (benchFeatDrawStart != 0L) {
+					IrisBench.addTime(IrisBench.T_SHADOW_FEAT_DRAW, System.nanoTime() - benchFeatDrawStart);
+				}
 			}
-			frame.close();
 			buffers.endFrame();
 			if (benchEntitiesStart != 0L) {
 				IrisBench.addTime(IrisBench.T_SHADOW_ENTITIES, System.nanoTime() - benchEntitiesStart);
@@ -734,7 +770,10 @@ public class ShadowRenderer {
 						entity.zOld = entity.getZ();
 					}
 
-					EntityRenderState entityRenderState = Minecraft.getInstance().getEntityRenderDispatcher().extractEntity(entity, partialTicks);
+					EntityRenderState entityRenderState = ShadowEntityStateCache.get(entity);
+					if (entityRenderState == null) {
+						entityRenderState = Minecraft.getInstance().getEntityRenderDispatcher().extractEntity(entity, partialTicks);
+					}
 					levelRenderState.entityRenderStates.add(entityRenderState);
 				}
 			}

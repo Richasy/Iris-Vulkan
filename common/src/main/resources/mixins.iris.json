@@ -57,6 +57,7 @@
     "MixinItem",
     "MixinItemInHandRenderer",
     "MixinKeyboardHandler",
+    "MixinLevelExtractor",
     "MixinLevelRenderer",
     "MixinLevelRenderer_SkipRendering",
     "MixinLevelRenderer_Sky",
