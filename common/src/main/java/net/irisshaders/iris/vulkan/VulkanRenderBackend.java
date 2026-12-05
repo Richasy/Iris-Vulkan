@@ -40,6 +40,7 @@ public class VulkanRenderBackend implements RenderBackend {
 	private final Map<GpuFormat, GpuFormat> renderTargetFormats = new EnumMap<>(GpuFormat.class);
 	private final VulkanRenderPassCache renderPassCache = new VulkanRenderPassCache(VulkanCommandBridge.getDevice().vkDevice());
 	private VulkanShaderCache shaderCache;
+	private VulkanDescriptorLayouts descriptorLayouts;
 	public VulkanSamplerHeap activeHeap;
 	private volatile boolean closed;
 
@@ -89,6 +90,14 @@ public class VulkanRenderBackend implements RenderBackend {
 		return this.shaderCache;
 	}
 
+	public synchronized VulkanDescriptorLayouts getDescriptorLayouts() {
+		if (this.descriptorLayouts == null) {
+			this.descriptorLayouts = new VulkanDescriptorLayouts(VulkanCommandBridge.getDevice().vkDevice());
+		}
+
+		return this.descriptorLayouts;
+	}
+
 	public VulkanRenderPassCache getRenderPassCache() {
 		return this.renderPassCache;
 	}
@@ -113,6 +122,10 @@ public class VulkanRenderBackend implements RenderBackend {
 		}
 
 		this.renderPassCache.close();
+
+		if (this.descriptorLayouts != null) {
+			this.retire(this.descriptorLayouts::close);
+		}
 	}
 
 	@Override

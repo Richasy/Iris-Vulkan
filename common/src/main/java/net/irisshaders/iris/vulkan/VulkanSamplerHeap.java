@@ -7,15 +7,10 @@ import it.unimi.dsi.fastutil.longs.Long2IntMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
-import it.unimi.dsi.fastutil.objects.Object2LongMap;
-import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
-import net.irisshaders.iris.Iris;
 import net.irisshaders.iris.gl.buffer.ShaderStorageBuffer;
 import net.irisshaders.iris.gl.sampler.GlSampler;
 import net.irisshaders.iris.mixin.VulkanCommandEncoderAccessor;
-import net.irisshaders.iris.pipeline.transform.VulkanPushConstants;
 import net.irisshaders.iris.samplers.SamplerBindingPlan.DescriptorIndices;
-import net.irisshaders.iris.samplers.SamplerHeapLayout;
 import net.irisshaders.iris.samplers.VulkanHeapLayout;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
@@ -24,7 +19,6 @@ import org.lwjgl.vulkan.*;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -35,7 +29,7 @@ public class VulkanSamplerHeap implements AutoCloseable {
 	private static final int FRAME_UNIFORM_COUNT = 15;
 
 	private final VkDevice device;
-	private final Object2LongMap<GlSampler.Description> samplers = new Object2LongOpenHashMap<>();
+	private final VulkanDescriptorLayouts sharedLayouts;
 	private final VulkanHeapLayout layout;
 	private int imageCount;
 	private final Long2IntMap samplerIndices = new Long2IntOpenHashMap();
@@ -45,26 +39,19 @@ public class VulkanSamplerHeap implements AutoCloseable {
 	private VulkanStorageBuffer mipmapCounter;
 	private int mipmapCounterIndex;
 	private final Frame[] frames = new Frame[VulkanHeapLayout.FRAMES_IN_FLIGHT];
-	private long setLayout;
-	private long graphicsLayout;
-	private long computeLayout;
-	private final Object2LongMap<List<VulkanShaderBindings.LayoutBinding>> drawLayouts = new Object2LongOpenHashMap<>();
 	private volatile long pool;
 	private boolean closed;
 
-	public VulkanSamplerHeap(VulkanDevice device) {
+	public VulkanSamplerHeap(VulkanDevice device, VulkanDescriptorLayouts sharedLayouts) {
 		this.device = device.vkDevice();
+		this.sharedLayouts = sharedLayouts;
+		this.layout = sharedLayouts.layout();
 		try (var stack = MemoryStack.stackPush()) {
-			this.layout = selectLayout(this.device, stack);
-			Iris.logger.info("Using Vulkan heap: {} samplers, {} images, {} buffers", this.layout.samplers(), this.layout.images(), this.layout.buffers());
 			int[] types = {VK10.VK_DESCRIPTOR_TYPE_SAMPLER, VK10.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
 				VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
 			int[] counts = {this.layout.samplers(), this.layout.images(), this.layout.buffers(), FRAME_UNIFORM_COUNT, this.layout.storageImages()};
 			var handle = stack.mallocLong(1);
-			check(VK10.vkCreateDescriptorSetLayout(this.device, layoutInfo(this.layout, stack), null, handle), "create global heap layout");
-			this.setLayout = handle.get(0);
-			this.graphicsLayout = this.createPipelineLayout(VK10.VK_SHADER_STAGE_ALL_GRAPHICS, stack);
-			this.computeLayout = this.createPipelineLayout(VK10.VK_SHADER_STAGE_COMPUTE_BIT, stack);
+			long setLayout = this.sharedLayouts.setLayout();
 			var sizes = VkDescriptorPoolSize.calloc(this.layout.storageImages() == 0 ? types.length - 1 : types.length, stack);
 			for (int i = 0; i < sizes.capacity(); i++) {
 				sizes.get(i).type(types[i]).descriptorCount(counts[i] * frames.length);
@@ -75,7 +62,7 @@ public class VulkanSamplerHeap implements AutoCloseable {
 			this.pool = handle.get(0);
 			var sets = stack.mallocLong(frames.length);
 			var layouts = stack.mallocLong(frames.length);
-			for (int i = 0; i < frames.length; i++) layouts.put(i, this.setLayout);
+			for (int i = 0; i < frames.length; i++) layouts.put(i, setLayout);
 			check(VK10.vkAllocateDescriptorSets(this.device, VkDescriptorSetAllocateInfo.calloc(stack).sType$Default()
 				.descriptorPool(this.pool).pSetLayouts(layouts), sets), "allocate frame heaps");
 			for (int i = 0; i < frames.length; i++) this.frames[i] = new Frame(sets.get(i));
@@ -179,16 +166,7 @@ public class VulkanSamplerHeap implements AutoCloseable {
 	}
 
 	public LongBuffer pipelineSetLayouts(MemoryStack stack, long draw) {
-		return draw == 0 ? stack.longs(this.setLayout) : stack.longs(this.setLayout, draw);
-	}
-
-	private long createPipelineLayout(int stages, MemoryStack stack) {
-		var handle = stack.mallocLong(1);
-		check(VK10.vkCreatePipelineLayout(this.device, VkPipelineLayoutCreateInfo.calloc(stack).sType$Default()
-			.pSetLayouts(stack.longs(this.setLayout))
-			.pPushConstantRanges(VkPushConstantRange.calloc(1, stack).stageFlags(stages).offset(0).size(VulkanPushConstants.MAX_SIZE)),
-			null, handle), "create heap pipeline layout");
-		return handle.get(0);
+		return this.sharedLayouts.pipelineSetLayouts(stack, draw);
 	}
 
 	public void beginFrame(GpuBufferSlice uniforms) {
@@ -207,7 +185,7 @@ public class VulkanSamplerHeap implements AutoCloseable {
 		try (var stack = MemoryStack.stackPush()) {
 			var sets = stack.longs(frame.set);
 			VK10.vkCmdBindDescriptorSets(command, bindPoint,
-				bindPoint == VK10.VK_PIPELINE_BIND_POINT_GRAPHICS ? this.graphicsLayout : this.computeLayout,
+				bindPoint == VK10.VK_PIPELINE_BIND_POINT_GRAPHICS ? this.sharedLayouts.graphicsLayout() : this.sharedLayouts.computeLayout(),
 				VulkanHeapLayout.DESCRIPTOR_SET, sets, null);
 		}
 	}
@@ -220,34 +198,11 @@ public class VulkanSamplerHeap implements AutoCloseable {
 	}
 
 	public long drawLayout(List<net.irisshaders.iris.pipeline.transform.ShaderResourceLayout.Descriptor> descriptors) {
-		var key = descriptors.stream().filter(d -> d.set() == SamplerHeapLayout.DRAW_DESCRIPTOR_SET)
-			.map(d -> new VulkanShaderBindings.LayoutBinding(d.binding(), VulkanShaderBindings.descriptorType(d), d.count(),
-				VulkanShaderBindings.stageFlags(d)))
-			.sorted(java.util.Comparator.comparingInt(VulkanShaderBindings.LayoutBinding::binding)).toList();
-		if (key.isEmpty()) return 0;
-		return this.drawLayouts.computeLongIfAbsent(key, unused -> {
-			try (var stack = MemoryStack.stackPush()) {
-				var bindings = VkDescriptorSetLayoutBinding.calloc(key.size(), stack);
-				for (int i = 0; i < key.size(); i++) {
-					var binding = key.get(i);
-					bindings.get(i).binding(binding.binding()).descriptorType(binding.type()).descriptorCount(binding.count()).stageFlags(binding.stages());
-				}
-				var info = VkDescriptorSetLayoutCreateInfo.calloc(stack).sType$Default().pBindings(bindings);
-				var support = VkDescriptorSetLayoutSupport.calloc(stack).sType$Default();
-				VK11.vkGetDescriptorSetLayoutSupport(this.device, info, support);
-				if (!support.supported()) {
-					throw new IllegalArgumentException("device cannot support Iris's draw descriptor layout: " + key);
-				}
-				var handle = stack.mallocLong(1);
-				check(VK10.vkCreateDescriptorSetLayout(this.device, info, null, handle), "create draw descriptor layout");
-				return handle.get(0);
-			}
-		});
+		return this.sharedLayouts.drawLayout(descriptors);
 	}
 
 	public List<VulkanShaderBindings.LayoutBinding> drawLayoutKey(long layout) {
-		return this.drawLayouts.object2LongEntrySet().stream().filter(entry -> entry.getLongValue() == layout)
-			.map(Map.Entry::getKey).findFirst().orElse(List.of());
+		return this.sharedLayouts.drawLayoutKey(layout);
 	}
 
 	/** Indices stay assigned until this dimension's heap is destroyed. */
@@ -319,15 +274,6 @@ public class VulkanSamplerHeap implements AutoCloseable {
 			VK10.vkDestroyDescriptorPool(this.device, this.pool, null);
 			this.pool = 0;
 		}
-		this.samplers.values().forEach(sampler -> VK10.vkDestroySampler(this.device, sampler, null));
-		this.samplers.clear();
-		VK10.vkDestroyPipelineLayout(this.device, this.graphicsLayout, null);
-		VK10.vkDestroyPipelineLayout(this.device, this.computeLayout, null);
-		this.graphicsLayout = this.computeLayout = 0;
-		VK10.vkDestroyDescriptorSetLayout(this.device, this.setLayout, null);
-		this.drawLayouts.values().forEach(layout -> VK10.vkDestroyDescriptorSetLayout(this.device, layout, null));
-		this.drawLayouts.clear();
-		this.setLayout = 0;
 	}
 
 	public long sampler(GlSampler sampler) {
@@ -335,22 +281,7 @@ public class VulkanSamplerHeap implements AutoCloseable {
 	}
 
 	public long sampler(GlSampler.Description description) {
-		return this.samplers.computeLongIfAbsent(description, this::createSampler);
-	}
-
-	private long createSampler(GlSampler.Description state) {
-		try (var stack = MemoryStack.stackPush()) {
-			int address = state.clamp() ? VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT;
-			int filter = state.linear() ? VK10.VK_FILTER_LINEAR : VK10.VK_FILTER_NEAREST;
-			var info = VkSamplerCreateInfo.calloc(stack).sType$Default().minFilter(filter).magFilter(filter).mipmapMode(
-					state.mipmapped() && state.linearMips() ? VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR : VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST)
-				.addressModeU(address).addressModeV(address).addressModeW(address).maxLod(state.mipmapped() ? VK10.VK_LOD_CLAMP_NONE : 0)
-				.compareEnable(state.hardwareShadow()).compareOp(VK10.VK_COMPARE_OP_LESS_OR_EQUAL);
-			var handle = stack.mallocLong(1);
-			check(VK10.vkCreateSampler(this.device, info, null, handle), "create Iris sampler");
-
-			return handle.get(0);
-		}
+		return this.sharedLayouts.sampler(description);
 	}
 
 	public sealed interface Entry permits ImageSampler, TexelBuffer {

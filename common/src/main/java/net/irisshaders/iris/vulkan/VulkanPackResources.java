@@ -70,7 +70,8 @@ public class VulkanPackResources implements PackResources {
 
 	public VulkanSamplerHeap getSamplerHeap() {
 		if (this.heap == null) {
-			this.heap = new VulkanSamplerHeap(VulkanCommandBridge.getDevice());
+			var backend = (VulkanRenderBackend) Iris.getRenderBackend();
+			this.heap = new VulkanSamplerHeap(VulkanCommandBridge.getDevice(), backend.getDescriptorLayouts());
 			var bindings = new LinkedHashMap<SamplerHeapLayout.Slot, TextureBinding>();
 			this.textures.forEach((reference, binding) -> {
 				var slot = this.pack.getSlot(reference);
