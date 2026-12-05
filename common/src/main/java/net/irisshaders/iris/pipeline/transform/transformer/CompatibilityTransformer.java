@@ -11,15 +11,23 @@ import io.github.douira.glsl_transformer.ast.node.declaration.TypeAndInitDeclara
 import io.github.douira.glsl_transformer.ast.node.expression.Expression;
 import io.github.douira.glsl_transformer.ast.node.expression.LiteralExpression;
 import io.github.douira.glsl_transformer.ast.node.expression.ReferenceExpression;
+import io.github.douira.glsl_transformer.ast.node.expression.binary.AssignmentExpression;
 import io.github.douira.glsl_transformer.ast.node.expression.binary.DivisionExpression;
 import io.github.douira.glsl_transformer.ast.node.expression.binary.MultiplicationExpression;
 import io.github.douira.glsl_transformer.ast.node.expression.unary.FunctionCallExpression;
+import io.github.douira.glsl_transformer.ast.node.expression.unary.GroupingExpression;
 import io.github.douira.glsl_transformer.ast.node.expression.unary.UnaryExpression;
 import io.github.douira.glsl_transformer.ast.node.external_declaration.DeclarationExternalDeclaration;
 import io.github.douira.glsl_transformer.ast.node.external_declaration.EmptyDeclaration;
 import io.github.douira.glsl_transformer.ast.node.external_declaration.ExternalDeclaration;
 import io.github.douira.glsl_transformer.ast.node.external_declaration.FunctionDefinition;
+import io.github.douira.glsl_transformer.ast.node.statement.CompoundStatement;
 import io.github.douira.glsl_transformer.ast.node.statement.Statement;
+import io.github.douira.glsl_transformer.ast.node.statement.selection.SelectionStatement;
+import io.github.douira.glsl_transformer.ast.node.statement.terminal.DeclarationStatement;
+import io.github.douira.glsl_transformer.ast.node.statement.terminal.DiscardStatement;
+import io.github.douira.glsl_transformer.ast.node.statement.terminal.ExpressionStatement;
+import io.github.douira.glsl_transformer.ast.node.statement.terminal.ReturnStatement;
 import io.github.douira.glsl_transformer.ast.node.type.initializer.ExpressionInitializer;
 import io.github.douira.glsl_transformer.ast.node.type.initializer.NestedInitializer;
 import io.github.douira.glsl_transformer.ast.node.type.qualifier.LayoutQualifier;
@@ -37,6 +45,8 @@ import io.github.douira.glsl_transformer.ast.node.type.specifier.FunctionPrototy
 import io.github.douira.glsl_transformer.ast.node.type.specifier.TypeSpecifier;
 import io.github.douira.glsl_transformer.ast.node.type.struct.StructDeclarator;
 import io.github.douira.glsl_transformer.ast.node.type.struct.StructMember;
+import io.github.douira.glsl_transformer.ast.print.ASTPrinter;
+import io.github.douira.glsl_transformer.ast.print.PrintType;
 import io.github.douira.glsl_transformer.ast.query.Root;
 import io.github.douira.glsl_transformer.ast.query.match.AutoHintedMatcher;
 import io.github.douira.glsl_transformer.ast.query.match.Matcher;
@@ -640,6 +650,274 @@ public class CompatibilityTransformer {
 		if (initialized) {
 			tree.parseAndInjectNode(parser, ASTInjectionPoint.BEFORE_ALL, "#extension GL_EXT_null_initializer : require\n");
 		}
+	}
+
+	private enum OutAssignState {
+		MAYBE_UNASSIGNED,
+		DEFINITELY_ASSIGNED,
+		NEEDS_INOUT
+	}
+
+	// OpenGL drivers frequently alias `out` parameters to the caller's variable on inline, so shaderpacks
+	// (e.g. Solas's getMaterials `out vec3 newNormal`) sometimes read or conditionally assign an `out` parameter.
+	// In SPIR-V, strict copy-out semantics leave unassigned `out` parameters as OpUndef, corrupting results.
+	// Promote such `out` parameters (and matching forward declarations) to `inout` unless a `writeonly` arg is passed.
+	public static void promoteUnassignedOutParameters(TranslationUnit tree) {
+		Root root = tree.getRoot();
+		Set<String> writeOnlyNames = null;
+
+		for (FunctionDefinition function : root.nodeIndex.get(FunctionDefinition.class)) {
+			FunctionPrototype prototype = function.getFunctionPrototype();
+			List<FunctionParameter> parameters = prototype.getParameters();
+			if (parameters.isEmpty()) {
+				continue;
+			}
+
+			Set<ReturnStatement> fnReturns = null;
+			for (int i = 0; i < parameters.size(); i++) {
+				FunctionParameter parameter = parameters.get(i);
+				StorageQualifier outQualifier = findStorageQualifier(parameter.getType().getTypeQualifier(), StorageType.OUT);
+				if (outQualifier == null) {
+					continue;
+				}
+
+				boolean needsInout;
+				if (parameter.getName() == null) {
+					needsInout = true;
+				} else {
+					String paramName = parameter.getName().getName();
+					Set<ReferenceExpression> paramRefs = new HashSet<>();
+					for (Identifier id : root.identifierIndex.get(paramName)) {
+						if (id.getParent() instanceof ReferenceExpression ref
+							&& ref.getAncestor(FunctionDefinition.class) == function
+							&& !Glsl.isShadowed(ref, paramName, parameter)) {
+							paramRefs.add(ref);
+						}
+					}
+
+					if (paramRefs.isEmpty()) {
+						needsInout = true;
+					} else {
+						if (fnReturns == null) {
+							fnReturns = collectFunctionReturns(root, function);
+						}
+						needsInout = analyzeOutParameterStatement(function.getBody(), paramRefs, fnReturns)
+							!= OutAssignState.DEFINITELY_ASSIGNED;
+					}
+				}
+
+				if (!needsInout) {
+					continue;
+				}
+
+				if (writeOnlyNames == null) {
+					writeOnlyNames = collectWriteOnlyNames(root);
+				}
+				String fnName = prototype.getName().getName();
+				if (passesWriteOnlyArg(root, fnName, parameters.size(), i, writeOnlyNames)) {
+					continue;
+				}
+
+				outQualifier.storageType = StorageType.INOUT;
+				promoteMatchingForwardDeclarations(root, prototype, i);
+			}
+		}
+	}
+
+	private static StorageQualifier findStorageQualifier(TypeQualifier qualifier, StorageType target) {
+		if (qualifier == null) {
+			return null;
+		}
+		for (TypeQualifierPart part : qualifier.getParts()) {
+			if (part instanceof StorageQualifier storage && storage.storageType == target) {
+				return storage;
+			}
+		}
+		return null;
+	}
+
+	private static Set<ReturnStatement> collectFunctionReturns(Root root, FunctionDefinition function) {
+		Set<ReturnStatement> returns = new HashSet<>();
+		for (ReturnStatement ret : root.nodeIndex.get(ReturnStatement.class)) {
+			if (ret.getAncestor(FunctionDefinition.class) == function) {
+				returns.add(ret);
+			}
+		}
+		return returns;
+	}
+
+	private static OutAssignState analyzeOutParameterStatement(Statement stmt, Set<ReferenceExpression> paramRefs,
+		Set<ReturnStatement> fnReturns) {
+		if (stmt == null) {
+			return OutAssignState.MAYBE_UNASSIGNED;
+		}
+		if (stmt instanceof CompoundStatement compound) {
+			for (Statement child : compound.getStatements()) {
+				OutAssignState state = analyzeOutParameterStatement(child, paramRefs, fnReturns);
+				if (state != OutAssignState.MAYBE_UNASSIGNED) {
+					return state;
+				}
+			}
+			return OutAssignState.MAYBE_UNASSIGNED;
+		}
+		if (stmt instanceof ExpressionStatement exprStmt) {
+			Expression expr = unwrapGrouping(exprStmt.getExpression());
+			if (expr != null && expr.getClass() == AssignmentExpression.class) {
+				AssignmentExpression assign = (AssignmentExpression) expr;
+				Expression lhs = unwrapGrouping(assign.getLeft());
+				if (lhs instanceof ReferenceExpression ref && paramRefs.contains(ref)) {
+					return containsAnyNode(assign.getRight(), paramRefs)
+						? OutAssignState.NEEDS_INOUT
+						: OutAssignState.DEFINITELY_ASSIGNED;
+				}
+			}
+			return containsAnyNode(exprStmt, paramRefs)
+				? OutAssignState.NEEDS_INOUT
+				: OutAssignState.MAYBE_UNASSIGNED;
+		}
+		if (stmt instanceof DeclarationStatement) {
+			return containsAnyNode(stmt, paramRefs)
+				? OutAssignState.NEEDS_INOUT
+				: OutAssignState.MAYBE_UNASSIGNED;
+		}
+		if (stmt instanceof ReturnStatement) {
+			return OutAssignState.NEEDS_INOUT;
+		}
+		if (stmt instanceof DiscardStatement) {
+			return OutAssignState.DEFINITELY_ASSIGNED;
+		}
+		if (stmt instanceof SelectionStatement selection) {
+			if (containsAnyNode(selection.getCondition(), paramRefs)) {
+				return OutAssignState.NEEDS_INOUT;
+			}
+			OutAssignState trueState = analyzeOutParameterStatement(selection.getIfTrue(), paramRefs, fnReturns);
+			if (trueState == OutAssignState.NEEDS_INOUT) {
+				return OutAssignState.NEEDS_INOUT;
+			}
+			if (!selection.hasIfFalse()) {
+				return OutAssignState.MAYBE_UNASSIGNED;
+			}
+			OutAssignState falseState = analyzeOutParameterStatement(selection.getIfFalse(), paramRefs, fnReturns);
+			if (falseState == OutAssignState.NEEDS_INOUT) {
+				return OutAssignState.NEEDS_INOUT;
+			}
+			return (trueState == OutAssignState.DEFINITELY_ASSIGNED && falseState == OutAssignState.DEFINITELY_ASSIGNED)
+				? OutAssignState.DEFINITELY_ASSIGNED
+				: OutAssignState.MAYBE_UNASSIGNED;
+		}
+		if (containsAnyNode(stmt, paramRefs) || containsAnyNode(stmt, fnReturns)) {
+			return OutAssignState.NEEDS_INOUT;
+		}
+		return OutAssignState.MAYBE_UNASSIGNED;
+	}
+
+	private static Expression unwrapGrouping(Expression expr) {
+		while (expr instanceof GroupingExpression grouping) {
+			expr = grouping.getOperand();
+		}
+		return expr;
+	}
+
+	private static boolean containsAnyNode(ASTNode ancestor, Set<? extends ASTNode> nodes) {
+		if (ancestor == null || nodes.isEmpty()) {
+			return false;
+		}
+		for (ASTNode node : nodes) {
+			for (ASTNode cur = node; cur != null; cur = cur.getParent()) {
+				if (cur == ancestor) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static Set<String> collectWriteOnlyNames(Root root) {
+		Set<String> names = new HashSet<>();
+		for (InterfaceBlockDeclaration block : root.nodeIndex.get(InterfaceBlockDeclaration.class)) {
+			if (!Glsl.hasStorage(block.getTypeQualifier(), StorageType.WRITEONLY)) {
+				continue;
+			}
+			if (block.getVariableName() != null) {
+				names.add(block.getVariableName().getName());
+			} else if (block.getStructBody() != null) {
+				for (StructMember member : block.getStructBody().getMembers()) {
+					for (StructDeclarator declarator : member.getDeclarators()) {
+						names.add(declarator.getName().getName());
+					}
+				}
+			}
+		}
+		for (TypeAndInitDeclaration decl : root.nodeIndex.get(TypeAndInitDeclaration.class)) {
+			if (decl.getAncestor(FunctionDefinition.class) == null
+				&& Glsl.hasStorage(decl.getType().getTypeQualifier(), StorageType.WRITEONLY)) {
+				for (DeclarationMember member : decl.getMembers()) {
+					names.add(member.getName().getName());
+				}
+			}
+		}
+		return names;
+	}
+
+	private static boolean passesWriteOnlyArg(Root root, String fnName, int paramCount, int paramIndex, Set<String> writeOnlyNames) {
+		if (writeOnlyNames.isEmpty()) {
+			return false;
+		}
+		for (FunctionCallExpression call : root.nodeIndex.get(FunctionCallExpression.class)) {
+			if (call.getFunctionName() == null
+				|| !call.getFunctionName().getName().equals(fnName)
+				|| call.getParameters().size() != paramCount) {
+				continue;
+			}
+			Expression arg = call.getParameters().get(paramIndex);
+			for (String wo : writeOnlyNames) {
+				for (Identifier id : root.identifierIndex.get(wo)) {
+					if (id.getParent() instanceof ReferenceExpression ref) {
+						for (ASTNode cur = ref; cur != null; cur = cur.getParent()) {
+							if (cur == arg) {
+								return true;
+							}
+						}
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	private static void promoteMatchingForwardDeclarations(Root root, FunctionPrototype defProto, int paramIndex) {
+		String name = defProto.getName().getName();
+		List<FunctionParameter> defParams = defProto.getParameters();
+		for (FunctionDeclaration decl : root.nodeIndex.get(FunctionDeclaration.class)) {
+			FunctionPrototype declProto = decl.getFunctionPrototype();
+			if (!declProto.getName().getName().equals(name)) {
+				continue;
+			}
+			List<FunctionParameter> declParams = declProto.getParameters();
+			if (declParams.size() != defParams.size()) {
+				continue;
+			}
+			boolean typesMatch = true;
+			for (int j = 0; j < defParams.size(); j++) {
+				if (!parameterTypeKey(declParams.get(j)).equals(parameterTypeKey(defParams.get(j)))) {
+					typesMatch = false;
+					break;
+				}
+			}
+			if (!typesMatch) {
+				continue;
+			}
+			StorageQualifier declOut = findStorageQualifier(declParams.get(paramIndex).getType().getTypeQualifier(), StorageType.OUT);
+			if (declOut != null) {
+				declOut.storageType = StorageType.INOUT;
+			}
+		}
+	}
+
+	private static String parameterTypeKey(FunctionParameter param) {
+		String base = ASTPrinter.print(PrintType.COMPACT, param.getType().getTypeSpecifier());
+		ArraySpecifier extra = param.getArraySpecifier();
+		return extra == null ? base : base + ASTPrinter.print(PrintType.COMPACT, extra);
 	}
 
 	// This fixes SEUS PTGI HRR 2.1 and 3, which have a loose `int x;` that's uninitialized on Vulkan and causes corruption.

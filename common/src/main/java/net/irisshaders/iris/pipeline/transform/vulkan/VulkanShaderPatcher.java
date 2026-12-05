@@ -133,6 +133,7 @@ public class VulkanShaderPatcher {
 		}
 
 		if (vulkan) {
+			trees.values().forEach(CompatibilityTransformer::promoteUnassignedOutParameters);
 			trees.values().forEach(tree -> CompatibilityTransformer.initializeGlobals(parser, tree));
 		}
 
