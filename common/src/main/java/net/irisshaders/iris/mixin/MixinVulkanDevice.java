@@ -2,18 +2,15 @@ package net.irisshaders.iris.mixin;
 
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import net.irisshaders.iris.mixinterface.VulkanPipelineCacheAccess;
-import org.lwjgl.system.MemoryStack;
+import net.irisshaders.iris.vulkan.VulkanDiskCache;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VkDevice;
-import org.lwjgl.vulkan.VkPipelineCacheCreateInfo;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-
-import static net.irisshaders.iris.vulkan.VulkanChecks.check;
 
 @Mixin(VulkanDevice.class)
 public abstract class MixinVulkanDevice implements VulkanPipelineCacheAccess {
@@ -23,15 +20,9 @@ public abstract class MixinVulkanDevice implements VulkanPipelineCacheAccess {
 	@Shadow
 	public abstract VkDevice vkDevice();
 
-	// The pipeline cache just exists to *slightly* speed up loads between dimensions... it works!
 	@Inject(method = "<init>", at = @At("TAIL"))
 	private void iris$createPipelineCache(CallbackInfo ci) {
-		try (var stack = MemoryStack.stackPush()) {
-			var handle = stack.mallocLong(1);
-			check(VK10.vkCreatePipelineCache(this.vkDevice(), VkPipelineCacheCreateInfo.calloc(stack).sType$Default(), null, handle),
-				"create pipeline cache");
-			this.iris$pipelineCache = handle.get(0);
-		}
+		this.iris$pipelineCache = VulkanDiskCache.createPipelineCache(this.vkDevice());
 	}
 
 	@Override
@@ -39,9 +30,20 @@ public abstract class MixinVulkanDevice implements VulkanPipelineCacheAccess {
 		return this.iris$pipelineCache;
 	}
 
+	@Override
+	public void iris$savePipelineCache(boolean async) {
+		if (this.iris$pipelineCache != 0L) {
+			VulkanDiskCache.savePipelineCache(this.vkDevice(), this.iris$pipelineCache, async);
+		}
+	}
+
 	@Inject(method = "close", at = @At(value = "INVOKE",
 		target = "Lorg/lwjgl/vulkan/VK12;vkDestroyDevice(Lorg/lwjgl/vulkan/VkDevice;Lorg/lwjgl/vulkan/VkAllocationCallbacks;)V"))
 	private void iris$destroyPipelineCache(CallbackInfo ci) {
-		VK10.vkDestroyPipelineCache(this.vkDevice(), this.iris$pipelineCache, null);
+		if (this.iris$pipelineCache != 0L) {
+			VulkanDiskCache.savePipelineCache(this.vkDevice(), this.iris$pipelineCache, false);
+			VK10.vkDestroyPipelineCache(this.vkDevice(), this.iris$pipelineCache, null);
+			this.iris$pipelineCache = 0L;
+		}
 	}
 }

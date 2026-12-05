@@ -79,6 +79,7 @@ public class VulkanRenderBackend implements RenderBackend {
 	public void finishCompilation() {
 		if (this.shaderCache != null) {
 			this.shaderCache.finishCompilation();
+			VulkanCommandBridge.savePipelineCache(true);
 		}
 	}
 

@@ -9,6 +9,7 @@ import org.lwjgl.vulkan.VkDevice;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -19,6 +20,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -44,6 +46,8 @@ public class VulkanShaderCache implements AutoCloseable {
 	});
 	private final ExecutorService executor;
 	private final ExecutorService backgroundExecutor;
+	private final ExecutorService diskWriter;
+	private final Path spirvCacheDir;
 	private final Set<CompileTask<?>> pipelineTasks = ConcurrentHashMap.newKeySet();
 	private int spirvBytes;
 	private boolean closing;
@@ -51,11 +55,14 @@ public class VulkanShaderCache implements AutoCloseable {
 
 	public VulkanShaderCache(VkDevice device) {
 		this.device = device;
+		this.spirvCacheDir = VulkanDiskCache.spirvCacheDir(device, VulkanShaderCompiler.generatesDebugInfo());
 		int processors = Runtime.getRuntime().availableProcessors();
 		int threads = Math.clamp(Math.min(8, (processors + 1) / 2), 1, processors);
 		this.executor = Executors.newFixedThreadPool(threads, Thread.ofPlatform().daemon().name("Iris shader compiler-", 0).factory());
 		this.backgroundExecutor = Executors.newFixedThreadPool(Math.min(3, threads),
 			Thread.ofPlatform().daemon().priority(Thread.NORM_PRIORITY - 1).name("Iris pipeline compiler-", 0).factory());
+		this.diskWriter = Executors.newSingleThreadExecutor(
+			Thread.ofPlatform().daemon().priority(Thread.NORM_PRIORITY - 1).name("Iris SPIR-V cache writer").factory());
 	}
 
 	private static HashCode hash(String source) {
@@ -95,10 +102,16 @@ public class VulkanShaderCache implements AutoCloseable {
 		ByteBuffer spirv = null;
 
 		try {
-			spirv = this.compiler.get().compile(name, stage, source);
-			if (stage != PatchShaderType.COMPUTE) VulkanShaderInterface.validate(this.device, name, spirv);
-			var bytes = new byte[spirv.remaining()];
-			spirv.get(spirv.position(), bytes);
+			byte[] bytes = VulkanDiskCache.loadSpirv(this.spirvCacheDir, stage, key.source());
+			boolean fromDisk = bytes != null;
+			if (fromDisk) {
+				spirv = MemoryUtil.memAlloc(bytes.length).put(bytes).flip();
+			} else {
+				spirv = this.compiler.get().compile(name, stage, source);
+				if (stage != PatchShaderType.COMPUTE) VulkanShaderInterface.validate(this.device, name, spirv);
+				bytes = new byte[spirv.remaining()];
+				spirv.get(spirv.position(), bytes);
+			}
 
 			synchronized (this) {
 				if (bytes.length <= MAX_SPIRV_BYTES) {
@@ -114,6 +127,14 @@ public class VulkanShaderCache implements AutoCloseable {
 
 				this.compilingStages.remove(key);
 				future.complete(bytes);
+			}
+
+			if (!fromDisk && !this.closing && !this.closed) {
+				byte[] toPersist = bytes;
+				try {
+					this.diskWriter.execute(() -> VulkanDiskCache.saveSpirv(this.spirvCacheDir, stage, key.source(), toPersist));
+				} catch (RuntimeException ignored) {
+				}
 			}
 
 			return spirv;
@@ -319,6 +340,12 @@ public class VulkanShaderCache implements AutoCloseable {
 		} finally {
 			this.backgroundExecutor.close();
 			this.executor.close();
+			this.diskWriter.shutdown();
+			try {
+				this.diskWriter.awaitTermination(2, TimeUnit.SECONDS);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
 		}
 
 		this.closed = true;

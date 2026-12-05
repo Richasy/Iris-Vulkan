@@ -39,6 +39,10 @@ public class VulkanCommandBridge {
 		return ((VulkanPipelineCacheAccess) getDevice()).iris$getPipelineCache();
 	}
 
+	public static void savePipelineCache(boolean async) {
+		((VulkanPipelineCacheAccess) getDevice()).iris$savePipelineCache(async);
+	}
+
 	public static void deleteWhenDone(Runnable destructor) {
 		encoder().queueForDestroy(destructor::run);
 	}
