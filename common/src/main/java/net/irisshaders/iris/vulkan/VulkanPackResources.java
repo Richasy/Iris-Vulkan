@@ -1,6 +1,7 @@
 package net.irisshaders.iris.vulkan;
 
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuSampler;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView;
 import it.unimi.dsi.fastutil.ints.Int2IntLinkedOpenHashMap;
@@ -26,6 +27,7 @@ import org.lwjgl.vulkan.VK10;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 
 public class VulkanPackResources implements PackResources {
@@ -66,6 +68,15 @@ public class VulkanPackResources implements PackResources {
 
 	public SamplerHeapLayout getLayout() {
 		return this.pack.getLayout();
+	}
+
+	public SamplerHeapLayout.Slot getSlot(Reference reference) {
+		return this.pack.getSlot(reference);
+	}
+
+	public DescriptorIndices descriptorIndices(SamplerHeapLayout.Slot slot) {
+		this.getSamplerHeap();
+		return this.descriptors.get(slot);
 	}
 
 	public VulkanSamplerHeap getSamplerHeap() {
@@ -147,6 +158,45 @@ public class VulkanPackResources implements PackResources {
 			bindings.put(name, VulkanHeapLayout.STORAGE_IMAGES_BINDING + index);
 		});
 		return Map.copyOf(bindings);
+	}
+
+	public static long resolveImageView(TextureBinding binding, boolean comparison) {
+		if (binding.image() != null) {
+			var custom = Objects.requireNonNull(binding.image().get(), "missing sampler image: " + binding.key());
+			return custom.getView();
+		}
+		var view = binding.texture().get();
+		if (view == null || view.isClosed() || view.texture().isClosed()
+			|| (view.texture().usage() & GpuTexture.USAGE_TEXTURE_BINDING) == 0) {
+			throw new IllegalStateException("missing or closed sampler texture: " + binding.key());
+		}
+		if (comparison && !view.texture().getFormat().hasDepthAspect()) {
+			throw new IllegalArgumentException("comparison sampler requires depth: " + binding.key());
+		}
+		return ((VulkanGpuTextureView) view).vkImageView();
+	}
+
+	public static long resolveSampler(VulkanSamplerHeap heap, TextureBinding binding, boolean comparison) {
+		var state = binding.sampler().get().description();
+		var external = binding.nativeSampler() == null ? null : binding.nativeSampler().get();
+		if (external != null) {
+			if (external.isClosed()) {
+				throw new IllegalStateException("closed sampler: " + binding.key());
+			}
+			if (comparison) {
+				throw new IllegalArgumentException("external comparison sampler requires an Iris sampler description");
+			}
+			return ((VulkanGpuSampler) external).vkSampler();
+		}
+		return heap.sampler(state, comparison);
+	}
+
+	public void updatePackSampler(VulkanSamplerHeap heap, VulkanSamplerHeap.Frame frame,
+		int imageIndex, int samplerIndex, TextureBinding binding, boolean comparison) {
+		long view = resolveImageView(binding, comparison);
+		long sampler = resolveSampler(heap, binding, comparison);
+		frame.writeImage(imageIndex, view, VK10.VK_IMAGE_LAYOUT_GENERAL);
+		frame.writeSampler(samplerIndex, sampler);
 	}
 
 	public void update(Map<SamplerHeapLayout.Slot, VulkanSamplerHeap.Entry> entries) {

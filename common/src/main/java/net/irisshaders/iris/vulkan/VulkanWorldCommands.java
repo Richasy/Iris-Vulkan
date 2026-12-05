@@ -114,6 +114,9 @@ public class VulkanWorldCommands extends ForwardingRenderPass implements WorldPa
 			backend.textures.flush();
 			backend.sync(VulkanSynchronization.GRAPHICS, VulkanSynchronization.GRAPHICS_READS, VulkanSynchronization.GRAPHICS_WRITES);
 			backend.getRenderPassCache().begin(VulkanCommandBridge.commandBuffer(), stack, this.descriptor);
+			if (this.bindings != null) {
+				this.bindings.reset();
+			}
 		}
 	}
 

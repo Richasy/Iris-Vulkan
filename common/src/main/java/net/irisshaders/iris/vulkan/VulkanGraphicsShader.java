@@ -190,7 +190,7 @@ public class VulkanGraphicsShader implements GraphicsShader {
 		public void bind(VkCommandBuffer command, VulkanBindingState state) {
 			var pipeline = this.getPipeline();
 			VulkanGraphicsShader.this.bindings.bind(command, pipeline.layout(), VK10.VK_PIPELINE_BIND_POINT_GRAPHICS,
-				VulkanGraphicsShader.this.uniforms);
+				VulkanGraphicsShader.this.uniforms, state);
 			pipeline.bind(command, state);
 			pipeline.pushUniforms(command, VulkanGraphicsShader.this.uniforms.pushConstants());
 		}

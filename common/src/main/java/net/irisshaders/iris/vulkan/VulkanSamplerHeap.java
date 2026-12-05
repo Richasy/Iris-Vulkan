@@ -5,8 +5,6 @@ import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer;
 import it.unimi.dsi.fastutil.longs.Long2IntMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
-import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
-import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import net.irisshaders.iris.gl.buffer.ShaderStorageBuffer;
 import net.irisshaders.iris.gl.sampler.GlSampler;
 import net.irisshaders.iris.mixin.VulkanCommandEncoderAccessor;
@@ -173,15 +171,25 @@ public class VulkanSamplerHeap implements AutoCloseable {
 		if (uniforms != null) this.frameUniforms = uniforms;
 		var frame = this.frame();
 		if (uniforms != null) {
-			frame.write(new DescriptorWrite(0, VulkanHeapLayout.FRAME_UNIFORMS_BINDING, VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-				0, 0, 0, uniforms));
+			frame.writeFrameUniforms(uniforms);
 		}
 		frame.flushDescriptors();
 	}
 
 	public void bind(VkCommandBuffer command, int bindPoint) {
-		var frame = this.frame();
+		this.bind(this.frame(), command, bindPoint, null);
+	}
+
+	public void bind(VkCommandBuffer command, int bindPoint, VulkanBindingState state) {
+		this.bind(this.frame(), command, bindPoint, state);
+	}
+
+	public void bind(Frame frame, VkCommandBuffer command, int bindPoint, VulkanBindingState state) {
 		frame.flushDescriptors();
+		if (state != null && bindPoint == VK10.VK_PIPELINE_BIND_POINT_GRAPHICS
+			&& !state.descriptorSet(frame.set, frame.nonUpdateAfterBindEpoch)) {
+			return;
+		}
 		try (var stack = MemoryStack.stackPush()) {
 			var sets = stack.longs(frame.set);
 			VK10.vkCmdBindDescriptorSets(command, bindPoint,
@@ -211,7 +219,7 @@ public class VulkanSamplerHeap implements AutoCloseable {
 			throw new IllegalArgumentException("shader pack exceeds Vulkan image heap capacity: " + this.layout.images());
 		}
 		int index = this.imageCount++;
-		this.frame().writeImage(index, image);
+		this.frame().writeImage(index, image.imageView(), image.imageLayout());
 		return index;
 	}
 
@@ -261,7 +269,7 @@ public class VulkanSamplerHeap implements AutoCloseable {
 
 	public void update(DescriptorIndices indices, ImageSampler sampled) {
 		var frame = this.frame();
-		frame.writeImage(indices.image(), sampled);
+		frame.writeImage(indices.image(), sampled.imageView(), sampled.imageLayout());
 		frame.writeSampler(indices.sampler(), sampled.sampler());
 	}
 
@@ -284,6 +292,10 @@ public class VulkanSamplerHeap implements AutoCloseable {
 		return this.sharedLayouts.sampler(description);
 	}
 
+	public long sampler(GlSampler.Description state, boolean comparison) {
+		return this.sharedLayouts.sampler(state, comparison);
+	}
+
 	public sealed interface Entry permits ImageSampler, TexelBuffer {
 	}
 
@@ -293,99 +305,338 @@ public class VulkanSamplerHeap implements AutoCloseable {
 	public record ImageSampler(long imageView, long sampler, int imageLayout) implements Entry {
 	}
 
-
-	public record DescriptorWrite(int index, int binding, int type, long view, long sampler, int layout, GpuBufferSlice buffer) { }
-
 	public class Frame {
+		private static final int STACK_FLUSH_THRESHOLD = 16;
 		private final long set;
-		private final Long2ObjectMap<DescriptorWrite> pending = new Long2ObjectLinkedOpenHashMap<>();
-		private final Long2ObjectMap<DescriptorWrite> written = new Long2ObjectLinkedOpenHashMap<>();
+		private final long[] writtenImageViews;
+		private final int[] writtenImageLayouts;
+		private final long[] pendingImageViews;
+		private final int[] pendingImageLayouts;
+		private final boolean[] imageDirty;
+		private final boolean[] imageQueued;
+		private final int[] dirtyImages;
+		private int dirtyImageCount;
+		private int pendingImageCount;
+
+		private final long[] writtenSamplers;
+		private final long[] pendingSamplers;
+		private final boolean[] samplerDirty;
+		private final boolean[] samplerQueued;
+		private final int[] dirtySamplers;
+		private int dirtySamplerCount;
+		private int pendingSamplerCount;
+
+		private final long[] writtenBuffers;
+		private final long[] writtenBufferOffsets;
+		private final long[] writtenBufferRanges;
+		private final long[] pendingBuffers;
+		private final long[] pendingBufferOffsets;
+		private final long[] pendingBufferRanges;
+		private final boolean[] bufferDirty;
+		private final boolean[] bufferQueued;
+		private final int[] dirtyBuffers;
+		private int dirtyBufferCount;
+		private int pendingBufferCount;
+
+		private long writtenFrameUboBuffer;
+		private long writtenFrameUboOffset;
+		private long writtenFrameUboRange;
+		private long pendingFrameUboBuffer;
+		private long pendingFrameUboOffset;
+		private long pendingFrameUboRange;
+		private boolean frameUboDirty;
+
+		private int nonUpdateAfterBindEpoch;
 		private long submission = -1;
 
 		private Frame(long set) {
 			this.set = set;
+			int imageCap = layout.images();
+			this.writtenImageViews = new long[imageCap];
+			this.writtenImageLayouts = new int[imageCap];
+			this.pendingImageViews = new long[imageCap];
+			this.pendingImageLayouts = new int[imageCap];
+			this.imageDirty = new boolean[imageCap];
+			this.imageQueued = new boolean[imageCap];
+			this.dirtyImages = new int[imageCap];
+
+			int samplerCap = layout.samplers();
+			this.writtenSamplers = new long[samplerCap];
+			this.pendingSamplers = new long[samplerCap];
+			this.samplerDirty = new boolean[samplerCap];
+			this.samplerQueued = new boolean[samplerCap];
+			this.dirtySamplers = new int[samplerCap];
+
+			int bufferCap = layout.buffers();
+			this.writtenBuffers = new long[bufferCap];
+			this.writtenBufferOffsets = new long[bufferCap];
+			this.writtenBufferRanges = new long[bufferCap];
+			this.pendingBuffers = new long[bufferCap];
+			this.pendingBufferOffsets = new long[bufferCap];
+			this.pendingBufferRanges = new long[bufferCap];
+			this.bufferDirty = new boolean[bufferCap];
+			this.bufferQueued = new boolean[bufferCap];
+			this.dirtyBuffers = new int[bufferCap];
+		}
+
+		private void clearPending() {
+			this.clearDirtyImages();
+			this.clearDirtySamplers();
+			this.clearDirtyBuffers();
+			this.frameUboDirty = false;
+		}
+
+		private void clearDirtyImages() {
+			for (int i = 0; i < this.dirtyImageCount; i++) {
+				int idx = this.dirtyImages[i];
+				this.imageDirty[idx] = false;
+				this.imageQueued[idx] = false;
+			}
+			this.dirtyImageCount = 0;
+			this.pendingImageCount = 0;
+		}
+
+		private void clearDirtySamplers() {
+			for (int i = 0; i < this.dirtySamplerCount; i++) {
+				int idx = this.dirtySamplers[i];
+				this.samplerDirty[idx] = false;
+				this.samplerQueued[idx] = false;
+			}
+			this.dirtySamplerCount = 0;
+			this.pendingSamplerCount = 0;
+		}
+
+		private void clearDirtyBuffers() {
+			for (int i = 0; i < this.dirtyBufferCount; i++) {
+				int idx = this.dirtyBuffers[i];
+				this.bufferDirty[idx] = false;
+				this.bufferQueued[idx] = false;
+			}
+			this.dirtyBufferCount = 0;
+			this.pendingBufferCount = 0;
 		}
 
 		private void begin(long submission) {
 			if (this.submission == submission) return;
 			this.submission = submission;
-			this.pending.clear();
+			this.clearPending();
 			for (int i = 0; i < buffers.size(); i++) {
 				this.writeBuffer(i, buffers.get(i).get());
 			}
 			if (frameUniforms != null) {
-				this.write(new DescriptorWrite(0, VulkanHeapLayout.FRAME_UNIFORMS_BINDING, VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-					0, 0, 0, frameUniforms));
+				this.writeFrameUniforms(frameUniforms);
 			}
 		}
 
 		public void writeBuffer(int index, GpuBufferSlice slice) {
-			this.write(new DescriptorWrite(index, VulkanHeapLayout.BUFFERS_BINDING, VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-				0, 0, 0, slice));
+			long buffer = ((VulkanGpuBuffer) slice.buffer()).vkBuffer();
+			long offset = slice.offset();
+			long range = slice.length();
+			if (this.writtenBuffers[index] == buffer
+				&& this.writtenBufferOffsets[index] == offset
+				&& this.writtenBufferRanges[index] == range) {
+				if (this.bufferDirty[index]) {
+					this.bufferDirty[index] = false;
+					this.pendingBufferCount--;
+				}
+				return;
+			}
+			this.pendingBuffers[index] = buffer;
+			this.pendingBufferOffsets[index] = offset;
+			this.pendingBufferRanges[index] = range;
+			if (!this.bufferDirty[index]) {
+				this.bufferDirty[index] = true;
+				this.pendingBufferCount++;
+				if (!this.bufferQueued[index]) {
+					this.bufferQueued[index] = true;
+					this.dirtyBuffers[this.dirtyBufferCount++] = index;
+				}
+			}
 		}
 
-		private void writeImage(int index, ImageSampler sampled) {
-			this.write(new DescriptorWrite(index, VulkanHeapLayout.IMAGES_BINDING, VK10.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-				sampled.imageView(), 0, sampled.imageLayout(), null));
+		public void writeFrameUniforms(GpuBufferSlice slice) {
+			long buffer = ((VulkanGpuBuffer) slice.buffer()).vkBuffer();
+			long offset = slice.offset();
+			long range = slice.length();
+			if (this.writtenFrameUboBuffer == buffer
+				&& this.writtenFrameUboOffset == offset
+				&& this.writtenFrameUboRange == range) {
+				this.frameUboDirty = false;
+				return;
+			}
+			this.pendingFrameUboBuffer = buffer;
+			this.pendingFrameUboOffset = offset;
+			this.pendingFrameUboRange = range;
+			this.frameUboDirty = true;
 		}
 
-		private void writeSampler(int index, long sampler) {
-			this.write(new DescriptorWrite(index, VulkanHeapLayout.SAMPLERS_BINDING, VK10.VK_DESCRIPTOR_TYPE_SAMPLER,
-				0, sampler, 0, null));
+		public void writeImage(int index, long view, int imageLayout) {
+			if (this.writtenImageViews[index] == view && this.writtenImageLayouts[index] == imageLayout) {
+				if (this.imageDirty[index]) {
+					this.imageDirty[index] = false;
+					this.pendingImageCount--;
+				}
+				return;
+			}
+			this.pendingImageViews[index] = view;
+			this.pendingImageLayouts[index] = imageLayout;
+			if (!this.imageDirty[index]) {
+				this.imageDirty[index] = true;
+				this.pendingImageCount++;
+				if (!this.imageQueued[index]) {
+					this.imageQueued[index] = true;
+					this.dirtyImages[this.dirtyImageCount++] = index;
+				}
+			}
 		}
 
-		private void write(DescriptorWrite write) {
-			long slot = (long) write.binding() << 32 | Integer.toUnsignedLong(write.index());
-			if (write.equals(this.written.get(slot))) {
-				this.pending.remove(slot);
-			} else {
-				this.pending.put(slot, write);
+		public void writeSampler(int index, long sampler) {
+			if (this.writtenSamplers[index] == sampler) {
+				if (this.samplerDirty[index]) {
+					this.samplerDirty[index] = false;
+					this.pendingSamplerCount--;
+				}
+				return;
+			}
+			this.pendingSamplers[index] = sampler;
+			if (!this.samplerDirty[index]) {
+				this.samplerDirty[index] = true;
+				this.pendingSamplerCount++;
+				if (!this.samplerQueued[index]) {
+					this.samplerQueued[index] = true;
+					this.dirtySamplers[this.dirtySamplerCount++] = index;
+				}
 			}
 		}
 
 		public void flushDescriptors() {
-			if (this.pending.isEmpty()) return;
-			int count = this.pending.size();
-			int bufferCount = 0;
-			for (var entry : this.pending.values()) {
-				if (entry.buffer() != null) bufferCount++;
+			int imageCount = this.pendingImageCount + this.pendingSamplerCount;
+			int bufferCount = this.pendingBufferCount + (this.frameUboDirty ? 1 : 0);
+			int count = imageCount + bufferCount;
+			if (count == 0) {
+				if (this.dirtyImageCount != 0) this.clearDirtyImages();
+				if (this.dirtySamplerCount != 0) this.clearDirtySamplers();
+				if (this.dirtyBufferCount != 0) this.clearDirtyBuffers();
+				return;
 			}
-			int imageCount = count - bufferCount;
 			int writeBytes = count * VkWriteDescriptorSet.SIZEOF;
 			int imageBytes = imageCount * VkDescriptorImageInfo.SIZEOF;
-			var allocation = MemoryUtil.memCalloc(writeBytes + imageBytes + bufferCount * VkDescriptorBufferInfo.SIZEOF);
-			try {
-				long address = MemoryUtil.memAddress(allocation);
-				var writes = VkWriteDescriptorSet.create(address, count);
-				var images = VkDescriptorImageInfo.create(address + writeBytes, imageCount);
-				var buffers = VkDescriptorBufferInfo.create(address + writeBytes + imageBytes, bufferCount);
-				int i = 0;
-				int imageIndex = 0;
-				int bufferIndex = 0;
-				for (var entry : this.pending.values()) {
-					var write = writes.get(i).sType$Default().dstSet(this.set).dstBinding(entry.binding())
-						.dstArrayElement(entry.index()).descriptorType(entry.type()).descriptorCount(1);
-					if (entry.buffer() != null) {
-						var slice = entry.buffer();
-						buffers.get(bufferIndex).buffer(((VulkanGpuBuffer) slice.buffer()).vkBuffer()).offset(slice.offset()).range(slice.length());
-						buffers.position(bufferIndex).limit(bufferIndex + 1);
-						write.pBufferInfo(buffers);
-						buffers.position(0).limit(buffers.capacity());
-						bufferIndex++;
-					} else {
-						images.get(imageIndex).imageView(entry.view()).sampler(entry.sampler()).imageLayout(entry.layout());
-						images.position(imageIndex).limit(imageIndex + 1);
-						write.pImageInfo(images);
-						images.position(0).limit(images.capacity());
-						imageIndex++;
-					}
-					i++;
+			int totalBytes = writeBytes + imageBytes + bufferCount * VkDescriptorBufferInfo.SIZEOF;
+			if (count <= STACK_FLUSH_THRESHOLD) {
+				try (var stack = MemoryStack.stackPush()) {
+					var allocation = stack.calloc(totalBytes);
+					this.flushInto(MemoryUtil.memAddress(allocation), count, imageCount, bufferCount, writeBytes, imageBytes);
 				}
-				VK10.vkUpdateDescriptorSets(device, writes, null);
-				this.written.putAll(this.pending);
-				this.pending.clear();
-			} finally {
-				MemoryUtil.memFree(allocation);
+			} else {
+				var allocation = MemoryUtil.memCalloc(totalBytes);
+				try {
+					this.flushInto(MemoryUtil.memAddress(allocation), count, imageCount, bufferCount, writeBytes, imageBytes);
+				} finally {
+					MemoryUtil.memFree(allocation);
+				}
+			}
+		}
+
+		private void flushInto(long address, int count, int imageCount, int bufferCount, int writeBytes, int imageBytes) {
+			var writes = VkWriteDescriptorSet.create(address, count);
+			var images = imageCount > 0 ? VkDescriptorImageInfo.create(address + writeBytes, imageCount) : null;
+			var bufferInfos = bufferCount > 0 ? VkDescriptorBufferInfo.create(address + writeBytes + imageBytes, bufferCount) : null;
+			int i = 0;
+			int imageIndex = 0;
+			int bufferIndex = 0;
+
+			for (int k = 0; k < this.dirtySamplerCount; k++) {
+				int idx = this.dirtySamplers[k];
+				if (!this.samplerDirty[idx]) continue;
+				var write = writes.get(i++).sType$Default().dstSet(this.set).dstBinding(VulkanHeapLayout.SAMPLERS_BINDING)
+					.dstArrayElement(idx).descriptorType(VK10.VK_DESCRIPTOR_TYPE_SAMPLER).descriptorCount(1);
+				images.get(imageIndex).imageView(0L).sampler(this.pendingSamplers[idx]).imageLayout(0);
+				images.position(imageIndex).limit(imageIndex + 1);
+				write.pImageInfo(images);
+				images.position(0).limit(imageCount);
+				imageIndex++;
+			}
+
+			for (int k = 0; k < this.dirtyImageCount; k++) {
+				int idx = this.dirtyImages[k];
+				if (!this.imageDirty[idx]) continue;
+				var write = writes.get(i++).sType$Default().dstSet(this.set).dstBinding(VulkanHeapLayout.IMAGES_BINDING)
+					.dstArrayElement(idx).descriptorType(VK10.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE).descriptorCount(1);
+				images.get(imageIndex).imageView(this.pendingImageViews[idx]).sampler(0L).imageLayout(this.pendingImageLayouts[idx]);
+				images.position(imageIndex).limit(imageIndex + 1);
+				write.pImageInfo(images);
+				images.position(0).limit(imageCount);
+				imageIndex++;
+			}
+
+			for (int k = 0; k < this.dirtyBufferCount; k++) {
+				int idx = this.dirtyBuffers[k];
+				if (!this.bufferDirty[idx]) continue;
+				var write = writes.get(i++).sType$Default().dstSet(this.set).dstBinding(VulkanHeapLayout.BUFFERS_BINDING)
+					.dstArrayElement(idx).descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1);
+				bufferInfos.get(bufferIndex).buffer(this.pendingBuffers[idx])
+					.offset(this.pendingBufferOffsets[idx]).range(this.pendingBufferRanges[idx]);
+				bufferInfos.position(bufferIndex).limit(bufferIndex + 1);
+				write.pBufferInfo(bufferInfos);
+				bufferInfos.position(0).limit(bufferCount);
+				bufferIndex++;
+			}
+
+			if (this.frameUboDirty) {
+				var write = writes.get(i++).sType$Default().dstSet(this.set).dstBinding(VulkanHeapLayout.FRAME_UNIFORMS_BINDING)
+					.dstArrayElement(0).descriptorType(VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(1);
+				bufferInfos.get(bufferIndex).buffer(this.pendingFrameUboBuffer)
+					.offset(this.pendingFrameUboOffset).range(this.pendingFrameUboRange);
+				bufferInfos.position(bufferIndex).limit(bufferIndex + 1);
+				write.pBufferInfo(bufferInfos);
+				bufferInfos.position(0).limit(bufferCount);
+				bufferIndex++;
+			}
+
+			VK10.vkUpdateDescriptorSets(device, writes, null);
+
+			for (int k = 0; k < this.dirtySamplerCount; k++) {
+				int idx = this.dirtySamplers[k];
+				if (this.samplerDirty[idx]) {
+					this.writtenSamplers[idx] = this.pendingSamplers[idx];
+					this.samplerDirty[idx] = false;
+				}
+				this.samplerQueued[idx] = false;
+			}
+			this.dirtySamplerCount = 0;
+			this.pendingSamplerCount = 0;
+
+			for (int k = 0; k < this.dirtyImageCount; k++) {
+				int idx = this.dirtyImages[k];
+				if (this.imageDirty[idx]) {
+					this.writtenImageViews[idx] = this.pendingImageViews[idx];
+					this.writtenImageLayouts[idx] = this.pendingImageLayouts[idx];
+					this.imageDirty[idx] = false;
+				}
+				this.imageQueued[idx] = false;
+			}
+			this.dirtyImageCount = 0;
+			this.pendingImageCount = 0;
+
+			for (int k = 0; k < this.dirtyBufferCount; k++) {
+				int idx = this.dirtyBuffers[k];
+				if (this.bufferDirty[idx]) {
+					this.writtenBuffers[idx] = this.pendingBuffers[idx];
+					this.writtenBufferOffsets[idx] = this.pendingBufferOffsets[idx];
+					this.writtenBufferRanges[idx] = this.pendingBufferRanges[idx];
+					this.bufferDirty[idx] = false;
+				}
+				this.bufferQueued[idx] = false;
+			}
+			this.dirtyBufferCount = 0;
+			this.pendingBufferCount = 0;
+
+			if (this.frameUboDirty) {
+				this.writtenFrameUboBuffer = this.pendingFrameUboBuffer;
+				this.writtenFrameUboOffset = this.pendingFrameUboOffset;
+				this.writtenFrameUboRange = this.pendingFrameUboRange;
+				this.frameUboDirty = false;
+				this.nonUpdateAfterBindEpoch++;
 			}
 		}
 
