@@ -8,6 +8,8 @@ import net.irisshaders.iris.vulkan.VulkanWorldCommands;
 public interface VulkanWorldPassAccess {
 	RenderPassBackend iris$createRenderPass(RenderPassDescriptor descriptor);
 
+	RenderPassBackend iris$createPreSyncedRenderPass(RenderPassDescriptor descriptor);
+
 	void iris$setWorldPass(VulkanWorldCommands pass);
 
 	void iris$setTextureState(VulkanTextureState textures);

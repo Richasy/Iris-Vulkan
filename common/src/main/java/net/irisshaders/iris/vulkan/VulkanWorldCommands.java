@@ -14,6 +14,7 @@ import com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import net.irisshaders.iris.Iris;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.backend.ForwardingRenderPass;
 import net.irisshaders.iris.backend.GraphicsPipeline;
 import net.irisshaders.iris.backend.WorldPassCommands;
@@ -48,7 +49,13 @@ public class VulkanWorldCommands extends ForwardingRenderPass implements WorldPa
 	private int indexSize = 4;
 
 	public VulkanWorldCommands(RenderPassDescriptor descriptor) {
-		this(((VulkanWorldPassAccess) VulkanCommandBridge.encoder()).iris$createRenderPass(descriptor), true);
+		this(descriptor, false);
+	}
+
+	public VulkanWorldCommands(RenderPassDescriptor descriptor, boolean preSynced) {
+		this(preSynced
+			? ((VulkanWorldPassAccess) VulkanCommandBridge.encoder()).iris$createPreSyncedRenderPass(descriptor)
+			: ((VulkanWorldPassAccess) VulkanCommandBridge.encoder()).iris$createRenderPass(descriptor), true);
 		this.descriptor = descriptor;
 	}
 
@@ -107,6 +114,9 @@ public class VulkanWorldCommands extends ForwardingRenderPass implements WorldPa
 
 	@Override
 	public void setAttachments(List<GpuTextureView> colors, GpuTextureView depth, RenderArea area) {
+		if (IrisBench.ENABLED) {
+			IrisBench.inc(IrisBench.C_WORLD_SET_ATTACHMENTS);
+		}
 
 		try (var stack = MemoryStack.stackPush()) {
 			VK10.vkCmdEndRenderPass(VulkanCommandBridge.commandBuffer());

@@ -12,6 +12,7 @@ import io.github.douira.glsl_transformer.ast.transform.JobParameters;
 import io.github.douira.glsl_transformer.ast.transform.SingleASTTransformer;
 import net.irisshaders.iris.Iris;
 import net.irisshaders.iris.backend.FramebufferDescription;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.backend.GraphicsPipeline;
 import net.irisshaders.iris.backend.GraphicsShader;
 import net.irisshaders.iris.backend.PipelineState;
@@ -197,13 +198,17 @@ public class CompositeProgram {
 	}
 
 	public void draw(List<GpuTextureView> targets, ViewportData viewport, long tick, long frame) {
+		long benchStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
+		if (IrisBench.ENABLED) {
+			IrisBench.inc(IrisBench.C_COMPOSITE_DRAWS);
+		}
 		this.prepare(targets);
 		this.uniforms.evaluateLocalValues(tick, frame);
 		var backend = Iris.getRenderBackend();
 		int width = targets.getFirst().getWidth(0);
 		int height = targets.getFirst().getHeight(0);
 
-		try (var pass = backend.createRenderPass(this.name, this.pipeline.framebuffer(), targets, null, new Vector2i(width, height))) {
+		try (var pass = backend.createCompositeRenderPass(this.name, this.pipeline, targets, width, height)) {
 			pass.setViewport((int) (viewport.viewportX() * width), (int) (viewport.viewportY() * height), (int) (width * viewport.scale()),
 				(int) (height * viewport.scale()));
 			pass.setVertexBuffer(0, this.vertices.slice());
@@ -215,6 +220,9 @@ public class CompositeProgram {
 				pass.setIndexBuffer(this.quadIndices, IndexType.SHORT);
 				pass.drawIndexed(6, 1, 0, 0, 0);
 			}
+		}
+		if (benchStart != 0L) {
+			IrisBench.addTime(IrisBench.T_COMPOSITE_DRAW, System.nanoTime() - benchStart);
 		}
 	}
 

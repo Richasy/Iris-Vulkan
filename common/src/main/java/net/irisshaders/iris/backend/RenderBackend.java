@@ -40,6 +40,21 @@ public interface RenderBackend extends AutoCloseable {
 		return this.createRenderPass(builder.build());
 	}
 
+	default IrisRenderPass createCompositeRenderPass(String name, GraphicsPipeline pipeline, List<GpuTextureView> colors,
+		int width, int height) {
+		return this.createRenderPass(name, pipeline.framebuffer(), colors, null, new Vector2i(width, height));
+	}
+
+	default void copyTextures(List<TextureCopy> copies) {
+		var encoder = com.mojang.blaze3d.systems.RenderSystem.getDevice().createCommandEncoder();
+		for (var copy : copies) {
+			encoder.copyTextureToTexture(copy.source(), copy.destination(), 0, 0, 0, 0, 0, copy.width(), copy.height());
+		}
+	}
+
+	record TextureCopy(GpuTexture source, GpuTexture destination, int width, int height) {
+	}
+
 	void generateMipmaps(GpuTexture texture, boolean linear);
 
 	void generateDepthMips(GpuTexture texture);

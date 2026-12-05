@@ -3,6 +3,7 @@ package net.irisshaders.iris.vulkan;
 import net.irisshaders.iris.Iris;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer;
 import net.irisshaders.iris.backend.CompileTask;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.backend.ComputePipeline;
 import net.irisshaders.iris.pipeline.transform.PatchShaderType;
 import net.irisshaders.iris.pipeline.transform.PatchedShader;
@@ -149,19 +150,20 @@ public class VulkanComputePipeline implements ComputePipeline {
 
 	@Override
 	public void dispatch(Vector3i groups, FilledIndirectPointer indirect) {
+		long benchStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
+		if (IrisBench.ENABLED) {
+			IrisBench.inc(IrisBench.C_COMPUTE_DISPATCHES);
+		}
 		this.prepare();
 
 		if (groups.x < 0 || groups.y < 0 || groups.z < 0 || groups.x > this.maxGroups[0] || groups.y > this.maxGroups[1] || groups.z > this.maxGroups[2]) {
 			throw new IllegalArgumentException("invalid dispatch for " + this.name + ": " + groups);
 		}
 
-		((VulkanRenderBackend) Iris.getRenderBackend()).textures.flush();
+		var backend = (VulkanRenderBackend) Iris.getRenderBackend();
 		try (var stack = MemoryStack.stackPush()) {
 			var command = VulkanCommandBridge.commandBuffer();
-			Iris.getRenderBackend().sync(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
-					| (indirect == null ? 0 : VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT_KHR),
-				VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_UNIFORM_READ_BIT_KHR
-					| (indirect == null ? 0 : VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT_KHR), VK_ACCESS_2_SHADER_WRITE_BIT_KHR);
+			this.bindings.syncForComputePass(backend.synchronization(), backend.textures, indirect);
 
 			VK10.vkCmdBindPipeline(command, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, this.pipeline);
 			this.bindings.bind(command, this.layout, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, this.uniforms);
@@ -174,6 +176,10 @@ public class VulkanComputePipeline implements ComputePipeline {
 				VK10.vkCmdDispatch(command, groups.x, groups.y, groups.z);
 			} else {
 				VK10.vkCmdDispatchIndirect(command, ((VulkanGpuBuffer) indirect.buffer()).vkBuffer(), indirect.offset());
+			}
+		} finally {
+			if (benchStart != 0L) {
+				IrisBench.addTime(IrisBench.T_COMPUTE_DISPATCH, System.nanoTime() - benchStart);
 			}
 		}
 	}

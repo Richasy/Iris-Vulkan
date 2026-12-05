@@ -13,6 +13,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
@@ -22,6 +23,17 @@ public class DrawUniforms extends UniformValues {
 	private final UniformPlan.Profile profile;
 	private FrameUniforms frame;
 	private Supplier<Map<String, List<GpuBufferSlice>>> uniformBuffers = Map::of;
+	private Function<String, GpuBufferSlice> singleUniformBufferLookup;
+
+	// Pre-resolved byte offsets for the 8 common per-draw uniforms (-1 when unused by the shader).
+	private int atlasSizeOffset = -1;
+	private int entityIdOffset = -1;
+	private int irisCurrentAlphaTestOffset = -1;
+	private int alphaTestRefOffset = -1;
+	private int renderStageOffset = -1;
+	private int gtextureIdOffset = -1;
+	private int gtextureSizeOffset = -1;
+	private int blendFuncOffset = -1;
 
 	public DrawUniforms(ShaderResourceLayout layout) {
 		this(layout, UniformPlan.Profile.STANDARD);
@@ -30,6 +42,7 @@ public class DrawUniforms extends UniformValues {
 	public DrawUniforms(ShaderResourceLayout layout, UniformPlan.Profile profile) {
 		super(layout);
 		this.profile = profile;
+		this.cacheCommonOffsets();
 	}
 
 	public void useFrameUniforms(FrameUniforms frame) {
@@ -42,6 +55,14 @@ public class DrawUniforms extends UniformValues {
 
 	public void setUniformBuffers(Supplier<Map<String, List<GpuBufferSlice>>> buffers) {
 		this.uniformBuffers = buffers;
+	}
+
+	public void setSingleUniformBufferLookup(Function<String, GpuBufferSlice> lookup) {
+		this.singleUniformBufferLookup = lookup;
+	}
+
+	public GpuBufferSlice singleUniformBuffer(String name) {
+		return this.singleUniformBufferLookup != null ? this.singleUniformBufferLookup.apply(name) : null;
 	}
 
 	public Map<String, List<GpuBufferSlice>> uniformBuffers() {
@@ -87,6 +108,58 @@ public class DrawUniforms extends UniformValues {
 			super.resolveLayout(new ShaderResourceLayout(size, layout.pushUniforms(), List.of()));
 		} else {
 			super.resolveLayout(new ShaderResourceLayout(layout.uniformBufferSize(), layout.uniforms(), List.of()));
+		}
+		this.cacheCommonOffsets();
+	}
+
+	private void cacheCommonOffsets() {
+		var uniforms = this.getLayout().uniforms();
+		this.atlasSizeOffset = offsetOf(uniforms, "atlasSize");
+		this.entityIdOffset = offsetOf(uniforms, "entityId");
+		this.irisCurrentAlphaTestOffset = offsetOf(uniforms, "iris_currentAlphaTest");
+		this.alphaTestRefOffset = offsetOf(uniforms, "alphaTestRef");
+		this.renderStageOffset = offsetOf(uniforms, "renderStage");
+		this.gtextureIdOffset = offsetOf(uniforms, "gtextureId");
+		this.gtextureSizeOffset = offsetOf(uniforms, "gtextureSize");
+		this.blendFuncOffset = offsetOf(uniforms, "blendFunc");
+	}
+
+	private static int offsetOf(Map<String, ShaderResourceLayout.Uniform> uniforms, String name) {
+		var u = uniforms.get(name);
+		return u == null ? -1 : u.offset();
+	}
+
+	public void writeCommonDrawUniforms(int atlasW, int atlasH, int entityId, float alphaTest, int renderStage,
+		int gtexId, int gtexW, int gtexH, int blendSrcRgb, int blendDstRgb, int blendSrcAlpha, int blendDstAlpha) {
+		var buf = this.rawData();
+		if (this.atlasSizeOffset >= 0) {
+			buf.putInt(this.atlasSizeOffset, atlasW);
+			buf.putInt(this.atlasSizeOffset + 4, atlasH);
+		}
+		if (this.entityIdOffset >= 0) {
+			buf.putInt(this.entityIdOffset, entityId);
+		}
+		if (this.irisCurrentAlphaTestOffset >= 0) {
+			buf.putFloat(this.irisCurrentAlphaTestOffset, alphaTest);
+		}
+		if (this.alphaTestRefOffset >= 0) {
+			buf.putFloat(this.alphaTestRefOffset, alphaTest);
+		}
+		if (this.renderStageOffset >= 0) {
+			buf.putInt(this.renderStageOffset, renderStage);
+		}
+		if (this.gtextureIdOffset >= 0) {
+			buf.putInt(this.gtextureIdOffset, gtexId);
+		}
+		if (this.gtextureSizeOffset >= 0) {
+			buf.putInt(this.gtextureSizeOffset, gtexW);
+			buf.putInt(this.gtextureSizeOffset + 4, gtexH);
+		}
+		if (this.blendFuncOffset >= 0) {
+			buf.putInt(this.blendFuncOffset, blendSrcRgb);
+			buf.putInt(this.blendFuncOffset + 4, blendDstRgb);
+			buf.putInt(this.blendFuncOffset + 8, blendSrcAlpha);
+			buf.putInt(this.blendFuncOffset + 12, blendDstAlpha);
 		}
 	}
 

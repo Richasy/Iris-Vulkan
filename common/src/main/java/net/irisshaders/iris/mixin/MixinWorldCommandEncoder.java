@@ -8,6 +8,7 @@ import com.mojang.renderpearl.backend.api.CommandEncoderBackend;
 import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder;
 import net.irisshaders.iris.Iris;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
 import net.irisshaders.iris.pipeline.WorldRenderPass;
 import net.irisshaders.iris.targets.WorldRenderTargets;
@@ -56,6 +57,9 @@ public abstract class MixinWorldCommandEncoder {
 		}
 
 		var commands = Iris.getRenderBackend().createRenderPass(builder.build());
+		if (IrisBench.ENABLED) {
+			IrisBench.inc(IrisBench.C_WORLD_CREATE_PASS);
+		}
 
 		return new WorldRenderPass(iris, commands, area, depth, phase);
 	}

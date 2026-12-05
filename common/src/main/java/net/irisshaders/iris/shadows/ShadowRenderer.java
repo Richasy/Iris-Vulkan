@@ -14,6 +14,7 @@ import net.caffeinemc.mods.sodium.client.util.SodiumChunkSection;
 import net.caffeinemc.mods.sodium.client.world.LevelRendererExtension;
 import net.caffeinemc.mods.sodium.mixin.core.render.world.FrustumAccessor;
 import net.irisshaders.iris.Iris;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.compat.dh.DHCompat;
 import net.irisshaders.iris.gl.GLDebug;
 import net.irisshaders.iris.gl.IrisRenderSystem;
@@ -425,6 +426,7 @@ public class ShadowRenderer {
 			shadowRenderListAccess.iris$beginShadowRenderListScope();
 		}
 		try {
+			long benchSetupStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 			sodiumWorldRenderer.scheduleTerrainUpdate();
 
 			// Sodium replaces LevelExtractor's frustum path with SodiumWorldRenderer.setupTerrain().
@@ -433,6 +435,9 @@ public class ShadowRenderer {
 				((FogStorage) client.gameRenderer).sodium$getFogParameters(),
 				playerCamera.entity() != null && playerCamera.entity().isSpectator(), false,
 				((FrustumAccessor) shadowFrustum).sodium$getMatrix());
+			if (benchSetupStart != 0L) {
+				IrisBench.addTime(IrisBench.T_SHADOW_SETUP, System.nanoTime() - benchSetupStart);
+			}
 
 			// Don't forget to increment the frame counter! This variable is arbitrary and only used in terrain setup,
 			// and if it's not incremented, the vanilla culling code will get confused and think that it's already seen
@@ -451,11 +456,15 @@ public class ShadowRenderer {
 			//
 			// TODO: Better way of preventing light from leaking into places where it shouldn't
 
+			long benchPrepChunksStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 			ChunkSectionsToRender sections = new SodiumChunkSection(((LevelRendererExtension) levelRenderer).sodium$getWorldRenderer(),
 				((LevelRendererExtension) levelRenderer).sodium$getMatrices(), cameraX, cameraY, cameraZ);
 			SodiumWorldRenderer.instance().prepareChunkRendering(((LevelRendererExtension) levelRenderer).sodium$getMatrices(),
 				this.levelRenderState.cameraRenderState.pos.x, this.levelRenderState.cameraRenderState.pos.y,
 				this.levelRenderState.cameraRenderState.pos.z);
+			if (benchPrepChunksStart != 0L) {
+				IrisBench.addTime(IrisBench.T_SHADOW_PREPARE_CHUNKS, System.nanoTime() - benchPrepChunksStart);
+			}
 
 			var atlas = Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS).getTextureView();
 			if (this.shouldRenderDH) {
@@ -463,6 +472,7 @@ public class ShadowRenderer {
 			}
 			// Render all opaque terrain unless pack requests not to
 			if (shouldRenderTerrain) {
+				long benchTerrainStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 				pipeline.setPhase(WorldRenderingPhase.TERRAIN_SOLID);
 				try (RenderPass renderPass = RenderSystem.getDevice().createCommandEncoder()
 					.createRenderPass(() -> "Terrain", Minecraft.getInstance().gameRenderer.mainRenderTarget().getColorTextureView(),
@@ -471,7 +481,9 @@ public class ShadowRenderer {
 					sections.renderGroup(ChunkSectionLayerGroup.OPAQUE, renderPass, theSampler, atlas, false);
 				}
 				pipeline.setPhase(WorldRenderingPhase.NONE);
-
+				if (benchTerrainStart != 0L) {
+					IrisBench.addTime(IrisBench.T_SHADOW_TERRAIN_DRAW, System.nanoTime() - benchTerrainStart);
+				}
 			}
 			if (!ShadowRenderCallbacks.isEmpty()) {
 				profiler.popPush("iris_shadow_callbacks");
@@ -482,6 +494,7 @@ public class ShadowRenderer {
 			}
 
 			pipeline.setPhase(WorldRenderingPhase.ENTITIES);
+			long benchEntitiesStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 
 			// Reset our viewport in case Sodium overrode it
 
@@ -556,7 +569,11 @@ public class ShadowRenderer {
 			}
 			frame.close();
 			buffers.endFrame();
+			if (benchEntitiesStart != 0L) {
+				IrisBench.addTime(IrisBench.T_SHADOW_ENTITIES, System.nanoTime() - benchEntitiesStart);
+			}
 
+			long benchPostStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 			copyPreTranslucentDepth(levelRenderer);
 
 			RenderSystem.getModelViewStack().set(MODELVIEW);
@@ -568,6 +585,7 @@ public class ShadowRenderer {
 			// It doesn't matter a ton, since this just means that they won't be sorted in the normal rendering pass.
 			// Just something to watch out for, however...
 			if (shouldRenderTranslucent) {
+				long benchTransStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 				pipeline.setPhase(WorldRenderingPhase.TERRAIN_TRANSLUCENT);
 				if (this.shouldRenderDH) {
 					DHCompat.renderLodPass(true);
@@ -579,6 +597,12 @@ public class ShadowRenderer {
 					sections.renderGroup(ChunkSectionLayerGroup.TRANSLUCENT, renderPass, theSampler, atlas, false);
 				}
 				pipeline.setPhase(WorldRenderingPhase.NONE);
+				if (benchTransStart != 0L) {
+					IrisBench.addTime(IrisBench.T_SHADOW_TERRAIN_DRAW, System.nanoTime() - benchTransStart);
+				}
+			}
+			if (benchPostStart != 0L) {
+				IrisBench.addTime(IrisBench.T_SHADOW_POST, System.nanoTime() - benchPostStart);
 			}
 		} finally {
 			if (sodiumWorldRenderer instanceof ShadowRenderListAccess shadowRenderListAccess) {
@@ -590,6 +614,7 @@ public class ShadowRenderer {
 
 		debugStringTerrain = Minecraft.getInstance().levelExtractor.sectionStatistics();
 
+		long benchTailStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 		profiler.popPush("generate mipmaps");
 
 		generateMipmaps();
@@ -610,6 +635,9 @@ public class ShadowRenderer {
 		GLDebug.pushGroup(901, "shadowcomp");
 		compositeRenderer.renderAll();
 		GLDebug.popGroup();
+		if (benchTailStart != 0L) {
+			IrisBench.addTime(IrisBench.T_SHADOW_POST, System.nanoTime() - benchTailStart);
+		}
 
 		levelRenderer.setRenderBuffers(playerBuffers);
 

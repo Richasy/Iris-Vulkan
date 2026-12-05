@@ -12,6 +12,7 @@ import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
 import net.irisshaders.iris.Iris;
 import net.irisshaders.iris.backend.FramebufferDescription;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.backend.GraphicsPipeline;
 import net.irisshaders.iris.backend.GraphicsShader;
 import net.irisshaders.iris.backend.IrisRenderPass;
@@ -50,6 +51,9 @@ import java.util.Map;
 import java.util.Objects;
 
 public class ExtendedShader implements AutoCloseable {
+	private static final String[] UNIT0_NAMES = {"Sampler0", "u_BlockTex", "u_MainSampler"};
+	private static final String[] UNIT1_NAMES = {"Sampler1"};
+	private static final String[] UNIT2_NAMES = {"Sampler2", "u_LightTex", "u_Lightmap"};
 	private final IrisRenderingPipeline parent;
 	private final String name;
 	private final Map<PatchShaderType, String> sources;
@@ -62,7 +66,16 @@ public class ExtendedShader implements AutoCloseable {
 	private final Map<OverrideKey, FrontendRenderPipeline> overrides = new HashMap<>();
 	private final Map<WorldRenderTargets.Phase, Variant> variants = new EnumMap<>(WorldRenderTargets.Phase.class);
 	private Map<String, Object> drawResources = Map.of();
+	private TextureViewAndSampler cachedTex0;
+	private TextureViewAndSampler cachedTex1;
+	private TextureViewAndSampler cachedTex2;
+	private TextureViewAndSampler cachedGlint;
+	private boolean cachedTex0Resolved;
+	private boolean cachedTex1Resolved;
+	private boolean cachedTex2Resolved;
+	private boolean cachedGlintResolved;
 	private Map<String, List<GpuBufferSlice>> uniformBuffers = Map.of();
+	private Variant activeVariant;
 	private boolean closed;
 	private GpuBuffer zeroVertices;
 
@@ -106,19 +119,30 @@ public class ExtendedShader implements AutoCloseable {
 				CommonUniforms.addDrawUniforms(uniforms);
 
 				uniforms.setUniformBuffers(() -> this.uniformBuffers);
+				uniforms.setSingleUniformBufferLookup(this::lookupActiveUniformBuffer);
 				samplers.setExternalBindings(unit -> new TextureBinding("world/texture/" + unit,
-					() -> this.texture(unit) == null ? parent.getBiggerWhitePixel().getTextureView() : this.texture(unit).view(),
-					() -> GlSampler.NEAREST, () -> this.texture(unit) == null ? null : this.texture(unit).sampler()));
+					() -> {
+						var tex = this.texture(unit);
+						return tex == null ? parent.getBiggerWhitePixel().getTextureView() : tex.view();
+					},
+					() -> GlSampler.NEAREST, () -> {
+						var tex = this.texture(unit);
+						return tex == null ? null : tex.sampler();
+					}));
 
 				var flipped = ImmutableSet.copyOf(shadow ? parent.getFlippedBeforeShadow() : parent.getWorldTargets().getFlippedBuffers(phase));
 				parent.addGbufferOrShadowSamplers(samplers, samplers, () -> flipped, shadow, inputs.hasTex(), inputs.hasLight(),
 					inputs.hasOverlay(), phase);
 
 				samplers.addDrawTextureSampler(new TextureBinding("world/glint",
-					() -> inputs.isGlint() && inputs.hasOverlay() && this.drawResources.get(
-						"GlintSampler") instanceof TextureViewAndSampler texture ? texture.view() : parent.getWhitePixel().getTextureView(),
-					() -> GlSampler.NEAREST, () -> inputs.isGlint() && inputs.hasOverlay() && this.drawResources.get(
-					"GlintSampler") instanceof TextureViewAndSampler texture ? texture.sampler() : null), false, "glintTexture");
+					() -> {
+						var tex = inputs.isGlint() && inputs.hasOverlay() ? this.glintTexture() : null;
+						return tex != null ? tex.view() : parent.getWhitePixel().getTextureView();
+					},
+					() -> GlSampler.NEAREST, () -> {
+						var tex = inputs.isGlint() && inputs.hasOverlay() ? this.glintTexture() : null;
+						return tex != null ? tex.sampler() : null;
+					}), false, "glintTexture");
 
 				for (var descriptor : layout.descriptors()) {
 					if (descriptor.kind() == ShaderResourceLayout.Kind.SAMPLER && descriptor.type().endsWith("BUFFER")) {
@@ -142,25 +166,65 @@ public class ExtendedShader implements AutoCloseable {
 		}
 	}
 
-	private TextureViewAndSampler texture(int unit) {
-		var names = switch (unit) {
-			case 0 -> List.of("Sampler0", "u_BlockTex", "u_MainSampler");
-			case 1 -> List.of("Sampler1");
-			case 2 -> List.of("Sampler2", "u_LightTex", "u_Lightmap");
-			default -> throw new IllegalArgumentException("unknown world sampler unit " + unit);
-		};
+	private GpuBufferSlice lookupActiveUniformBuffer(String blockName) {
+		var variant = this.activeVariant;
+		if (variant == null) {
+			return null;
+		}
+		String[] names = variant.uboBlockNames;
+		for (int i = 0; i < names.length; i++) {
+			if (names[i].equals(blockName)) {
+				return variant.resolvedUbos[i];
+			}
+		}
+		return null;
+	}
 
-		for (var key : names) {
-			if (this.drawResources.get(key) instanceof TextureViewAndSampler texture) {
+	private TextureViewAndSampler glintTexture() {
+		if (!this.cachedGlintResolved) {
+			this.cachedGlintResolved = true;
+			this.cachedGlint = this.drawResources.get("GlintSampler") instanceof TextureViewAndSampler texture ? texture : null;
+		}
+		return this.cachedGlint;
+	}
+
+	private TextureViewAndSampler texture(int unit) {
+		switch (unit) {
+			case 0 -> {
+				if (!this.cachedTex0Resolved) {
+					this.cachedTex0Resolved = true;
+					this.cachedTex0 = findTexture(UNIT0_NAMES);
+					if (this.cachedTex0 == null) {
+						throw new IllegalStateException("missing world texture for " + this.name + ": Sampler0/u_BlockTex/u_MainSampler");
+					}
+				}
+				return this.cachedTex0;
+			}
+			case 1 -> {
+				if (!this.cachedTex1Resolved) {
+					this.cachedTex1Resolved = true;
+					this.cachedTex1 = findTexture(UNIT1_NAMES);
+				}
+				return this.cachedTex1;
+			}
+			case 2 -> {
+				if (!this.cachedTex2Resolved) {
+					this.cachedTex2Resolved = true;
+					this.cachedTex2 = findTexture(UNIT2_NAMES);
+				}
+				return this.cachedTex2;
+			}
+			default -> throw new IllegalArgumentException("unknown world sampler unit " + unit);
+		}
+	}
+
+	private TextureViewAndSampler findTexture(String[] names) {
+		for (int i = 0; i < names.length; i++) {
+			if (this.drawResources.get(names[i]) instanceof TextureViewAndSampler texture) {
 				return texture;
 			}
 		}
-
-		if (unit != 0) {
-			return null;
-		}
-
-		throw new IllegalStateException("missing world texture for " + this.name + ": " + names);
+		return null;
 	}
 
 	public String getName() {
@@ -182,13 +246,14 @@ public class ExtendedShader implements AutoCloseable {
 
 		var formats = Collections.unmodifiableList(new ArrayList<>(vertexFormats));
 		return this.overrides.computeIfAbsent(new OverrideKey(source, original, formats),
-			key -> new FrontendRenderPipeline(original.name(), new IrisRenderPipeline(this, source, formats), formats,
+			key -> new FrontendRenderPipeline(original.name(), new IrisRenderPipeline(this, source, formats, this.blend(source)), formats,
 				original.uniformIndices(), original.uniforms(), original.colorTargetStates(), original.wantsDepthTexture(),
 				original.pushConstantSize()));
 	}
 
 	public void apply(IrisRenderPass context, IrisRenderPipeline override, WorldRenderTargets.Phase phase, GpuFormat depthFormat,
 		Map<String, Object> resources, ByteBuffer pushConstants, long tick, long frame) {
+		long benchStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 		if (this.closed) {
 			throw new IllegalStateException("world program is closed: " + this.name);
 		}
@@ -196,43 +261,46 @@ public class ExtendedShader implements AutoCloseable {
 		var vanilla = override.source();
 		var variant = Objects.requireNonNull(this.variants.get(phase), "world shader used in wrong phase");
 		this.drawResources = resources;
+		this.activeVariant = variant;
+		this.cachedTex0Resolved = false;
+		this.cachedTex1Resolved = false;
+		this.cachedTex2Resolved = false;
+		this.cachedGlintResolved = false;
 
 		try {
-			var key = new PipelineKey(vanilla, override.vertexFormats(), depthFormat);
-			var pipeline = variant.pipelines.computeIfAbsent(key,
-				unused -> this.prepare(variant, vanilla, override.vertexFormats(), phase, depthFormat, false));
+			var pipeline = override.getCachedPipeline(phase, depthFormat);
+			if (pipeline == null) {
+				var key = new PipelineKey(vanilla, override.vertexFormats(), depthFormat);
+				pipeline = variant.pipelines.computeIfAbsent(key,
+					unused -> this.prepare(variant, vanilla, override.vertexFormats(), phase, depthFormat, false));
+				override.putCachedPipeline(phase, depthFormat, pipeline);
+			}
 			CapturedRenderingState.INSTANCE.setCurrentAlphaTest(this.alpha.reference());
-			CapturedRenderingState.INSTANCE.setBlendMode(this.blend(vanilla));
+			CapturedRenderingState.INSTANCE.setBlendMode(override.blendMode());
 			CommonUniforms.writeDrawUniforms(variant.uniforms);
 
-			var bindings = new LinkedHashMap<String, List<GpuBufferSlice>>();
-
-			for (var block : variant.layout.descriptors()) {
-				if (block.kind() == ShaderResourceLayout.Kind.UNIFORM_BUFFER && !block.name().equals(ShaderResourceLayout.FRAME_BLOCK)) {
-					GpuBufferSlice slice;
-
-					if (block.name().equals("iris_SodiumPushConstants")) {
-						if (pushConstants == null) {
-							throw new IllegalStateException("missing Sodium push constants for " + this.name);
-						}
-
-						continue;
-					} else {
-						String keyName = block.name().startsWith("iris_") ? block.name().substring(5) : block.name();
-						Object buffer = resources.get(keyName);
-
-						if (!(buffer instanceof GpuBufferSlice)) {
-							throw new IllegalStateException("missing world UBO for " + this.name + ": " + keyName);
-						}
-
-						slice = (GpuBufferSlice) buffer;
-					}
-
-					bindings.put(block.name(), List.of(slice));
+			if (variant.requiresSodiumPushConstants && pushConstants == null) {
+				throw new IllegalStateException("missing Sodium push constants for " + this.name);
+			}
+			String[] resKeys = variant.uboResourceKeys;
+			for (int i = 0; i < resKeys.length; i++) {
+				Object buffer = resources.get(resKeys[i]);
+				if (!(buffer instanceof GpuBufferSlice slice)) {
+					throw new IllegalStateException("missing world UBO for " + this.name + ": " + resKeys[i]);
 				}
+				variant.resolvedUbos[i] = slice;
+			}
+			if (!GraphicsBackend.isVulkan()) {
+				var bindings = variant.glUniformBuffers;
+				bindings.clear();
+				for (int i = 0; i < resKeys.length; i++) {
+					var list = variant.glUboLists[i];
+					list.set(0, variant.resolvedUbos[i]);
+					bindings.put(variant.uboBlockNames[i], list);
+				}
+				this.uniformBuffers = bindings;
 			}
 
-			this.uniformBuffers = bindings;
 			context.bindPipeline(pipeline);
 
 			if (pushConstants != null) {
@@ -240,7 +308,15 @@ public class ExtendedShader implements AutoCloseable {
 			}
 		} finally {
 			this.drawResources = Map.of();
+			this.activeVariant = null;
+			this.cachedTex0 = null;
+			this.cachedTex1 = null;
+			this.cachedTex2 = null;
+			this.cachedGlint = null;
 			this.uniformBuffers = Map.of();
+			if (benchStart != 0L) {
+				IrisBench.addTime(IrisBench.T_SHADER_APPLY, System.nanoTime() - benchStart);
+			}
 		}
 	}
 
@@ -289,7 +365,7 @@ public class ExtendedShader implements AutoCloseable {
 				GraphicsBackend.isOpenGL() ? outputs.withoutRemapping() : outputs);
 			var shader = Iris.getRenderBackend().createGraphicsShader(this.name, patched, variant.samplers, variant.uniforms);
 			variant.uniforms.resolveLayout(shader.getSource().layout());
-			variant.layout = shader.getSource().layout();
+			variant.setLayout(shader.getSource().layout());
 
 			return new PreparedShader(shader, new HashMap<>());
 		});
@@ -385,11 +461,45 @@ public class ExtendedShader implements AutoCloseable {
 		private final Map<PipelineKey, GraphicsPipeline> pipelines = new HashMap<>();
 		private final Map<String, PreparedShader> shaders = new HashMap<>();
 		private ShaderResourceLayout layout;
+		private String[] uboBlockNames = new String[0];
+		private String[] uboResourceKeys = new String[0];
+		private GpuBufferSlice[] resolvedUbos = new GpuBufferSlice[0];
+		private boolean requiresSodiumPushConstants;
+		private final LinkedHashMap<String, List<GpuBufferSlice>> glUniformBuffers = new LinkedHashMap<>();
+		private ArrayList<GpuBufferSlice>[] glUboLists = new ArrayList[0];
 
 		public Variant(DrawUniforms uniforms, ProgramSamplers samplers, ShaderResourceLayout layout) {
 			this.uniforms = uniforms;
 			this.samplers = samplers;
+			this.setLayout(layout);
+		}
+
+		@SuppressWarnings("unchecked")
+		private void setLayout(ShaderResourceLayout layout) {
 			this.layout = layout;
+			var blocks = new ArrayList<String>();
+			var keys = new ArrayList<String>();
+			boolean sodiumPush = false;
+			for (var block : layout.descriptors()) {
+				if (block.kind() == ShaderResourceLayout.Kind.UNIFORM_BUFFER && !block.name().equals(ShaderResourceLayout.FRAME_BLOCK)) {
+					if (block.name().equals("iris_SodiumPushConstants")) {
+						sodiumPush = true;
+					} else {
+						blocks.add(block.name());
+						keys.add(block.name().startsWith("iris_") ? block.name().substring(5) : block.name());
+					}
+				}
+			}
+			this.requiresSodiumPushConstants = sodiumPush;
+			this.uboBlockNames = blocks.toArray(String[]::new);
+			this.uboResourceKeys = keys.toArray(String[]::new);
+			this.resolvedUbos = new GpuBufferSlice[blocks.size()];
+			this.glUboLists = new ArrayList[blocks.size()];
+			for (int i = 0; i < blocks.size(); i++) {
+				var list = new ArrayList<GpuBufferSlice>(1);
+				list.add(null);
+				this.glUboLists[i] = list;
+			}
 		}
 	}
 

@@ -74,7 +74,13 @@ public class VulkanTextureState {
 	}
 
 	public void beforeAccess(GpuTexture texture) {
-		if (this.clears.containsKey(((VulkanGpuTexture) texture).vkImage())) {
+		if (!this.clears.isEmpty() && this.clears.containsKey(((VulkanGpuTexture) texture).vkImage())) {
+			this.flush();
+		}
+	}
+
+	public void beforeAccess(long vkImage) {
+		if (!this.clears.isEmpty() && this.clears.containsKey(vkImage)) {
 			this.flush();
 		}
 	}
@@ -92,9 +98,7 @@ public class VulkanTextureState {
 		var pending = new ArrayList<>(this.clears.values());
 		this.clears.clear();
 
-		for (var clear : pending) {
-			VulkanTextureOps.clearColors(List.of(clear.view()), clear.color());
-		}
+		VulkanTextureOps.clearBatch(pending);
 	}
 
 	public record Clear(GpuTextureView view, Vector4fc color) {

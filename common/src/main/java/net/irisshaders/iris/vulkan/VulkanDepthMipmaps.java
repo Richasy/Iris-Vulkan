@@ -3,6 +3,7 @@ package net.irisshaders.iris.vulkan;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
+import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView;
 import net.irisshaders.iris.Iris;
 import net.irisshaders.iris.gl.sampler.GlSampler;
@@ -27,6 +28,8 @@ import java.util.Map;
 import static org.lwjgl.vulkan.KHRSynchronization2.*;
 
 public class VulkanDepthMipmaps implements AutoCloseable {
+	private static final int[] EMPTY_COLORS = new int[0];
+	private final long[] targetViewScratch = new long[1];
 	private final Map<GpuTexture, List<GpuTextureView>> depthMipViews = new IdentityHashMap<>();
 	private VulkanGraphicsPipeline depthMipPipeline;
 
@@ -100,25 +103,29 @@ public class VulkanDepthMipmaps implements AutoCloseable {
 			sourceInfo.get(0).sampler(heap.sampler(GlSampler.LINEAR)).imageLayout(VK10.VK_IMAGE_LAYOUT_GENERAL);
 			var writes = VkWriteDescriptorSet.calloc(1, stack).sType$Default().dstBinding(0)
 				.descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(1).pImageInfo(sourceInfo);
+			var backend = (VulkanRenderBackend) Iris.getRenderBackend();
+			var sync = backend.synchronization();
+			var renderPassCache = backend.getRenderPassCache();
+			long vkImage = ((VulkanGpuTexture) texture).vkImage();
+			var viewport = VkViewport.calloc(1, stack).minDepth(0).maxDepth(1);
+			var scissor = VkRect2D.calloc(1, stack);
 
 			for (int level = 1; level < levels.size(); level++) {
-				Iris.getRenderBackend().sync(VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT_KHR,
-					VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT_KHR,
-					VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR);
+				sync.syncDepthMipPass(vkImage);
 				var source = (VulkanGpuTextureView) levels.get(level - 1);
 				var target = (VulkanGpuTextureView) levels.get(level);
 				sourceInfo.get(0).imageView(source.vkImageView());
+				this.targetViewScratch[0] = target.vkImageView();
 
 				int width = Math.max(1, texture.getWidth(level));
 				int height = Math.max(1, texture.getHeight(level));
-				((VulkanRenderBackend) Iris.getRenderBackend()).getRenderPassCache().begin(command, stack, new int[0],
-					VK10.VK_FORMAT_D32_SFLOAT, new long[]{target.vkImageView()}, width, height, VK10.VK_IMAGE_LAYOUT_GENERAL,
+				renderPassCache.begin(command, stack, EMPTY_COLORS,
+					VK10.VK_FORMAT_D32_SFLOAT, this.targetViewScratch, width, height, VK10.VK_IMAGE_LAYOUT_GENERAL,
 					VK10.VK_ATTACHMENT_LOAD_OP_DONT_CARE);
 
 				try {
-					VK10.vkCmdSetViewport(command, 0, VkViewport.calloc(1, stack).width(width).height(height).minDepth(0).maxDepth(1));
-
-					var scissor = VkRect2D.calloc(1, stack);
+					viewport.width(width).height(height);
+					VK10.vkCmdSetViewport(command, 0, viewport);
 					scissor.extent().set(width, height);
 					VK10.vkCmdSetScissor(command, 0, scissor);
 					heap.bind(command, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS);

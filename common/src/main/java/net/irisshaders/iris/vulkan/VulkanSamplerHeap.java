@@ -5,6 +5,7 @@ import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer;
 import it.unimi.dsi.fastutil.longs.Long2IntMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.gl.buffer.ShaderStorageBuffer;
 import net.irisshaders.iris.gl.sampler.GlSampler;
 import net.irisshaders.iris.mixin.VulkanCommandEncoderAccessor;
@@ -77,6 +78,10 @@ public class VulkanSamplerHeap implements AutoCloseable {
 
 	public int mipmapCounterIndex() {
 		return this.mipmapCounterIndex;
+	}
+
+	public long frameUniformsBuffer() {
+		return this.frameUniforms == null ? 0L : ((VulkanGpuBuffer) this.frameUniforms.buffer()).vkBuffer();
 	}
 
 	public static VkDescriptorSetLayoutCreateInfo layoutInfo(VulkanHeapLayout layout, MemoryStack stack) {
@@ -181,6 +186,9 @@ public class VulkanSamplerHeap implements AutoCloseable {
 			VK10.vkCmdBindDescriptorSets(command, bindPoint,
 				bindPoint == VK10.VK_PIPELINE_BIND_POINT_GRAPHICS ? this.sharedLayouts.graphicsLayout() : this.sharedLayouts.computeLayout(),
 				VulkanHeapLayout.DESCRIPTOR_SET, sets, null);
+			if (IrisBench.ENABLED) {
+				IrisBench.inc(IrisBench.C_VK_BIND_SET0);
+			}
 		}
 	}
 
@@ -562,6 +570,9 @@ public class VulkanSamplerHeap implements AutoCloseable {
 			}
 
 			VK10.vkUpdateDescriptorSets(device, writes, null);
+			if (IrisBench.ENABLED) {
+				IrisBench.inc(IrisBench.C_VK_UPDATE_SET0);
+			}
 
 			for (int k = 0; k < this.dirtySamplerCount; k++) {
 				int idx = this.dirtySamplers[k];

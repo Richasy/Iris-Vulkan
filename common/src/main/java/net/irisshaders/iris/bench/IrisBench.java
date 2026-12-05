@@ -37,7 +37,92 @@ public final class IrisBench {
 	private static long[] recRenderCpuNs;
 	private static long[] recWorldRenderNs;
 
+	public static final int T_BEGIN_LEVEL = 0;
+	public static final int T_SHADOWS = 1;
+	public static final int T_DEFERRED = 2;
+	public static final int T_HAND_PREP = 3;
+	public static final int T_COMPOSITE_FINAL = 4;
+	public static final int T_COLOR_SPACE = 5;
+	public static final int T_SUBMIT = 6;
+	public static final int T_AWAIT_SUBMIT = 7;
+	public static final int T_WORLD_BEFORE_DRAW = 8;
+	public static final int T_SHADER_APPLY = 9;
+	public static final int T_SHADER_BINDINGS = 10;
+	public static final int T_COMPOSITE_DRAW = 11;
+	public static final int T_COMPUTE_DISPATCH = 12;
+	public static final int T_MIPMAPS = 13;
+	public static final int T_SHADOW_SETUP = 14;
+	public static final int T_SHADOW_PREPARE_CHUNKS = 15;
+	public static final int T_SHADOW_TERRAIN_DRAW = 16;
+	public static final int T_SHADOW_ENTITIES = 17;
+	public static final int T_SHADOW_POST = 18;
+	public static final int T_SHADOW_PREPARE_PASS = 19;
+	private static final String[] TIMER_NAMES = {
+		"begin_level", "shadows", "deferred", "hand_prep", "composite_final", "color_space",
+		"submit", "await_submit", "world_before_draw", "shader_apply", "shader_bindings",
+		"composite_draw", "compute_dispatch", "mipmaps",
+		"shadow_setup", "shadow_prepare_chunks", "shadow_terrain_draw",
+		"shadow_entities", "shadow_post", "shadow_prepare_pass"
+	};
+
+	public static final int C_WORLD_DRAWS = 0;
+	public static final int C_WORLD_SET_PIPELINE = 1;
+	public static final int C_WORLD_SET_ATTACHMENTS = 2;
+	public static final int C_WORLD_CREATE_PASS = 3;
+	public static final int C_ADAPTED_DRAWS = 4;
+	public static final int C_VK_BIND_PIPELINE = 5;
+	public static final int C_VK_BIND_ZERO_VB = 6;
+	public static final int C_VK_BIND_SET0 = 7;
+	public static final int C_VK_UPDATE_SET0 = 8;
+	public static final int C_VK_PUSH_DESCRIPTORS = 9;
+	public static final int C_VK_PUSH_UNIFORMS = 10;
+	public static final int C_VK_PUSH_CONSTANTS = 11;
+	public static final int C_IRIS_SYNC_CALLS = 12;
+	public static final int C_IRIS_BARRIERS_EMITTED = 13;
+	public static final int C_RP_MEMORY_BARRIERS = 14;
+	public static final int C_RP_WRITE_TO_BUFFER = 15;
+	public static final int C_RP_COPY_TO_BUFFER = 16;
+	public static final int C_RP_WRITE_TO_TEXTURE = 17;
+	public static final int C_RP_COPY_TEX_TO_TEX = 18;
+	public static final int C_RP_CLEARS = 19;
+	public static final int C_RP_CREATE_RENDER_PASS = 20;
+	public static final int C_RP_SUBMIT = 21;
+	public static final int C_COMPOSITE_DRAWS = 22;
+	public static final int C_COMPUTE_DISPATCHES = 23;
+	public static final int C_COLOR_MIPMAPS = 24;
+	public static final int C_DEPTH_MIPMAPS = 25;
+	private static final String[] COUNTER_NAMES = {
+		"world_draws", "world_set_pipeline", "world_set_attachments", "world_create_pass", "adapted_draws",
+		"vk_bind_pipeline", "vk_bind_zero_vb", "vk_bind_set0", "vk_update_set0", "vk_push_descriptors",
+		"vk_push_uniforms", "vk_push_constants", "iris_sync_calls", "iris_barriers_emitted",
+		"rp_memory_barriers", "rp_write_to_buffer", "rp_copy_to_buffer", "rp_write_to_texture",
+		"rp_copy_tex_to_tex", "rp_clears", "rp_create_render_pass", "rp_submit",
+		"composite_draws", "compute_dispatches", "color_mipmaps", "depth_mipmaps"
+	};
+
+	private static final long[] frameTimers = new long[TIMER_NAMES.length];
+	private static final long[] totalTimers = new long[TIMER_NAMES.length];
+	private static final long[] frameCounters = new long[COUNTER_NAMES.length];
+	private static final long[] totalCounters = new long[COUNTER_NAMES.length];
+	private static int profileFrames;
+
 	private IrisBench() {
+	}
+
+	public static boolean isRecording() {
+		return ENABLED && activeRecordTag != null;
+	}
+
+	public static void addTime(int timer, long durationNs) {
+		if (ENABLED && activeRecordTag != null) {
+			frameTimers[timer] += durationNs;
+		}
+	}
+
+	public static void inc(int counter) {
+		if (ENABLED && activeRecordTag != null) {
+			frameCounters[counter]++;
+		}
 	}
 
 	private static Path resolveBenchDir() {
@@ -99,10 +184,19 @@ public final class IrisBench {
 				recIntervalNs[recordCount] = intervalNs;
 				recRenderCpuNs[recordCount] = renderCpuNs;
 				recWorldRenderNs[recordCount] = lastLevelDurationNs;
-				recordCount++;
-				if (recordCount >= recordTargetFrames) {
-					finishRecording();
+				for (int i = 0; i < frameTimers.length; i++) {
+					totalTimers[i] += frameTimers[i];
 				}
+				for (int i = 0; i < frameCounters.length; i++) {
+					totalCounters[i] += frameCounters[i];
+				}
+				profileFrames++;
+				recordCount++;
+			}
+			java.util.Arrays.fill(frameTimers, 0L);
+			java.util.Arrays.fill(frameCounters, 0L);
+			if (recordCount >= recordTargetFrames) {
+				finishRecording();
 			}
 			return;
 		}
@@ -200,6 +294,11 @@ public final class IrisBench {
 					recIntervalNs = new long[recordTargetFrames];
 					recRenderCpuNs = new long[recordTargetFrames];
 					recWorldRenderNs = new long[recordTargetFrames];
+					java.util.Arrays.fill(frameTimers, 0L);
+					java.util.Arrays.fill(totalTimers, 0L);
+					java.util.Arrays.fill(frameCounters, 0L);
+					java.util.Arrays.fill(totalCounters, 0L);
+					profileFrames = 0;
 				}
 				case "SCREENSHOT" -> {
 					String name = parts[1];
@@ -254,10 +353,39 @@ public final class IrisBench {
 			for (int i = 0; i < count; i++) {
 				w.write(i + "," + intervals[i] + "," + cpus[i] + "," + worlds[i] + "\n");
 			}
+			writeProfileSummary(tag, profileFrames);
 			Files.writeString(done, "ok " + count + "\n", StandardCharsets.UTF_8);
 		} catch (IOException e) {
 			Iris.logger.error("IrisBench failed writing {}", csv, e);
 			writeDoneQuiet(done, "error: " + e);
+		}
+	}
+
+	private static void writeProfileSummary(String tag, int frames) {
+		if (frames <= 0) {
+			return;
+		}
+		Path out = BENCH_DIR.resolve(tag + "_profile.json");
+		StringBuilder sb = new StringBuilder(2048);
+		sb.append("{\n  \"frames\": ").append(frames).append(",\n  \"timers_avg_us\": {\n");
+		for (int i = 0; i < TIMER_NAMES.length; i++) {
+			double avgUs = (totalTimers[i] / (double) frames) / 1_000.0;
+			sb.append("    \"").append(TIMER_NAMES[i]).append("\": ")
+				.append(String.format(Locale.ROOT, "%.2f", avgUs))
+				.append(i + 1 < TIMER_NAMES.length ? ",\n" : "\n");
+		}
+		sb.append("  },\n  \"counters_avg_per_frame\": {\n");
+		for (int i = 0; i < COUNTER_NAMES.length; i++) {
+			double avg = totalCounters[i] / (double) frames;
+			sb.append("    \"").append(COUNTER_NAMES[i]).append("\": ")
+				.append(String.format(Locale.ROOT, "%.2f", avg))
+				.append(i + 1 < COUNTER_NAMES.length ? ",\n" : "\n");
+		}
+		sb.append("  }\n}\n");
+		try {
+			Files.writeString(out, sb.toString(), StandardCharsets.UTF_8);
+		} catch (IOException e) {
+			Iris.logger.warn("IrisBench failed writing {}", out, e);
 		}
 	}
 

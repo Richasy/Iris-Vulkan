@@ -143,4 +143,11 @@ public abstract class MixinWorldUniforms implements RenderPassInterface {
 			pass.setUniforms(this.uniforms);
 		}
 	}
+
+	@Inject(method = "setUniform(Ljava/lang/String;Ljava/lang/Object;)V", at = @At("TAIL"))
+	private void iris$markUniformsDirty(String name, Object value, CallbackInfo ci) {
+		if (this.backend instanceof WorldRenderPass pass) {
+			pass.markUniformsDirty();
+		}
+	}
 }

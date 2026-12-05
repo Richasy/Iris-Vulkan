@@ -3,6 +3,7 @@ package net.irisshaders.iris.vulkan;
 import com.mojang.renderpearl.backend.vulkan.VulkanConst;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer;
 import net.irisshaders.iris.Iris;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.backend.CompileTask;
 import net.irisshaders.iris.backend.FramebufferDescription;
 import net.irisshaders.iris.backend.GraphicsPipeline;
@@ -174,6 +175,7 @@ public class VulkanGraphicsShader implements GraphicsShader {
 		private final CompletableFuture<VulkanGraphicsPipeline> compilation;
 		private final FramebufferDescription framebuffer;
 		private final PipelineState state;
+		private final boolean anyBlend;
 		private CompletableFuture<VulkanGraphicsPipeline> minecraftCompilation;
 		private VulkanGraphicsPipeline minecraftPipeline;
 		private VulkanGraphicsPipeline pipeline;
@@ -183,6 +185,22 @@ public class VulkanGraphicsShader implements GraphicsShader {
 			this.compilation = compilation;
 			this.framebuffer = state.framebuffer();
 			this.state = state;
+			boolean blend = false;
+			for (var mode : state.blendModes()) {
+				if (mode != null) {
+					blend = true;
+					break;
+				}
+			}
+			this.anyBlend = blend;
+		}
+
+		public VulkanShaderBindings bindings() {
+			return VulkanGraphicsShader.this.bindings;
+		}
+
+		public boolean hasBlending() {
+			return this.anyBlend;
 		}
 
 		private VulkanGraphicsPipeline getPipeline() {
@@ -197,6 +215,9 @@ public class VulkanGraphicsShader implements GraphicsShader {
 			var pipeline = this.getPipeline();
 			// Minecraft-owned passes keep the compatibility variant required by its Vulkan backend.
 			if (minecraftPass) {
+				if (IrisBench.ENABLED) {
+					IrisBench.inc(IrisBench.C_ADAPTED_DRAWS);
+				}
 				if (this.minecraftPipeline == null) {
 					if (this.minecraftCompilation == null) {
 						this.minecraftCompilation = VulkanGraphicsShader.this.compilePipeline(this.state, true, false);
@@ -208,7 +229,7 @@ public class VulkanGraphicsShader implements GraphicsShader {
 			VulkanGraphicsShader.this.bindings.bind(command, pipeline.layout(), VK10.VK_PIPELINE_BIND_POINT_GRAPHICS,
 				VulkanGraphicsShader.this.uniforms, state);
 			pipeline.bind(command, state);
-			pipeline.pushUniforms(command, VulkanGraphicsShader.this.uniforms.pushConstants());
+			pipeline.pushUniforms(command, VulkanGraphicsShader.this.uniforms.pushConstants(), state);
 		}
 
 		@Override

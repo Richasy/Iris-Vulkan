@@ -8,9 +8,13 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import com.mojang.renderpearl.backend.vulkan.VulkanConst;
+import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import net.irisshaders.iris.Iris;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.backend.ComputePipeline;
+import net.irisshaders.iris.backend.GraphicsPipeline;
 import net.irisshaders.iris.backend.GraphicsShader;
+import net.irisshaders.iris.backend.IrisRenderPass;
 import net.irisshaders.iris.backend.IrisGpuFormats;
 import net.irisshaders.iris.backend.IrisImage;
 import net.irisshaders.iris.backend.PackResources;
@@ -32,6 +36,8 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 
+import java.util.Optional;
+
 public class VulkanRenderBackend implements RenderBackend {
 	public final VulkanTextureState textures = new VulkanTextureState();
 	private final VulkanSynchronization synchronization = new VulkanSynchronization();
@@ -48,9 +54,33 @@ public class VulkanRenderBackend implements RenderBackend {
 		((VulkanWorldPassAccess) VulkanCommandBridge.getDevice().createCommandEncoder()).iris$setTextureState(this.textures);
 	}
 
+	public VulkanSynchronization synchronization() {
+		return this.synchronization;
+	}
+
 	@Override
 	public WorldPassCommands createRenderPass(RenderPassDescriptor descriptor) {
 		return new VulkanWorldCommands(this.textures.takeClears(descriptor));
+	}
+
+	@Override
+	public IrisRenderPass createCompositeRenderPass(String name, GraphicsPipeline pipeline, List<GpuTextureView> colors,
+		int width, int height) {
+		var builder = RenderPassDescriptor.builder(() -> name).withRenderArea(new RenderArea(0, 0, width, height));
+		for (int i = 0; i < colors.size(); i++) {
+			builder.withColorAttachment(colors.get(i), Optional.empty());
+		}
+		var descriptor = this.textures.takeClears(builder.build());
+		if (pipeline instanceof VulkanGraphicsShader.Pipeline vkPipeline) {
+			vkPipeline.bindings().syncForGraphicsPass(this.synchronization, this.textures, descriptor, vkPipeline.hasBlending());
+			return new VulkanWorldCommands(descriptor, true);
+		}
+		return new VulkanWorldCommands(descriptor, false);
+	}
+
+	@Override
+	public void copyTextures(List<TextureCopy> copies) {
+		VulkanTextureOps.copyTextures(copies);
 	}
 
 	@Override
@@ -154,6 +184,10 @@ public class VulkanRenderBackend implements RenderBackend {
 		if (texture.getMipLevels() <= 1) {
 			return;
 		}
+		long benchStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
+		if (IrisBench.ENABLED) {
+			IrisBench.inc(IrisBench.C_COLOR_MIPMAPS);
+		}
 		this.textures.beforeAccess(texture);
 		var command = VulkanCommandBridge.commandBuffer();
 		var debug = VulkanCommandBridge.getDevice().instance().debug();
@@ -164,6 +198,9 @@ public class VulkanRenderBackend implements RenderBackend {
 			}
 		} finally {
 			debug.endDebugGroup(command);
+			if (benchStart != 0L) {
+				IrisBench.addTime(IrisBench.T_MIPMAPS, System.nanoTime() - benchStart);
+			}
 		}
 	}
 
@@ -198,6 +235,7 @@ public class VulkanRenderBackend implements RenderBackend {
 		this.textures.release(texture);
 		this.mipmaps.release(texture);
 		this.depthMipmaps.release(texture);
+		this.synchronization.forgetImage(((VulkanGpuTexture) texture).vkImage());
 	}
 
 	@Override
@@ -210,6 +248,10 @@ public class VulkanRenderBackend implements RenderBackend {
 		if (texture.getMipLevels() <= 1) {
 			return;
 		}
+		long benchStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
+		if (IrisBench.ENABLED) {
+			IrisBench.inc(IrisBench.C_DEPTH_MIPMAPS);
+		}
 		this.textures.beforeAccess(texture);
 		var command = VulkanCommandBridge.commandBuffer();
 		var debug = VulkanCommandBridge.getDevice().instance().debug();
@@ -218,6 +260,9 @@ public class VulkanRenderBackend implements RenderBackend {
 			this.depthMipmaps.generate(texture, this.activeHeap);
 		} finally {
 			debug.endDebugGroup(command);
+			if (benchStart != 0L) {
+				IrisBench.addTime(IrisBench.T_MIPMAPS, System.nanoTime() - benchStart);
+			}
 		}
 	}
 }

@@ -146,6 +146,10 @@ public class CapturedRenderingState {
 		this.blend = value;
 	}
 
+	public BlendMode getBlendMode() {
+		return this.blend;
+	}
+
 	public Vector4i getBlendFunction() {
 		return this.blend == null ? new Vector4i() : new Vector4i(this.blend.srcRgb(), this.blend.dstRgb(), this.blend.srcAlpha(),
 			this.blend.dstAlpha());
