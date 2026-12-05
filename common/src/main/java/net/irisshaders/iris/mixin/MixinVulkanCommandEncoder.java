@@ -17,6 +17,7 @@ import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.mixinterface.VulkanQueryPoolAccess;
 import net.irisshaders.iris.mixinterface.VulkanWorldPassAccess;
 import net.irisshaders.iris.vulkan.VulkanRenderBackend;
+import net.irisshaders.iris.vulkan.VulkanSamplerHeap;
 import net.irisshaders.iris.vulkan.VulkanSynchronization;
 import net.irisshaders.iris.vulkan.VulkanTextureState;
 import net.irisshaders.iris.vulkan.VulkanWorldCommands;
@@ -149,9 +150,15 @@ public abstract class MixinVulkanCommandEncoder implements VulkanWorldPassAccess
 
 	@Inject(method = {"submit", "destroy", "waitSemaphore", "signalSemaphore"}, at = @At("HEAD"))
 	private void iris$flushCommands(CallbackInfo ci) {
+		VulkanSamplerHeap.invalidateAllBoundSets();
 		if (this.iris$textures != null) {
 			this.iris$textures.flush();
 		}
+	}
+
+	@Inject(method = "endCommandBuffer", at = @At("HEAD"))
+	private void iris$invalidateSetsOnEndCb(CallbackInfo ci) {
+		VulkanSamplerHeap.invalidateAllBoundSets();
 	}
 
 	@WrapOperation(method = "writeTimestamp", at = @At(value = "INVOKE", target = "Lorg/lwjgl/vulkan/VK12;vkResetQueryPool(Lorg/lwjgl/vulkan/VkDevice;JII)V"))

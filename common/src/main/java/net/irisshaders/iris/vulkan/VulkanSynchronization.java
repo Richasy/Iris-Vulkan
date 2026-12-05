@@ -95,6 +95,10 @@ public class VulkanSynchronization {
 	}
 
 	public void commitBatch() {
+		this.commitBatch(IrisBench.C_BARRIER_TRANSFER);
+	}
+
+	public void commitBatch(int categoryCounter) {
 		if (IrisBench.ENABLED) {
 			IrisBench.inc(IrisBench.C_IRIS_SYNC_CALLS);
 		}
@@ -172,7 +176,7 @@ public class VulkanSynchronization {
 		}
 
 		if (barSrcStage != 0L) {
-			emitBarrier(barSrcStage, barSrcAccess, barDstStage, barDstAccess);
+			emitBarrier(barSrcStage, barSrcAccess, barDstStage, barDstAccess, categoryCounter);
 
 			// Update global state satisfied by this barrier.
 			if (this.globalWriteStages != 0L
@@ -332,7 +336,7 @@ public class VulkanSynchronization {
 			VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT_KHR | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT_KHR,
 			VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT_KHR,
 			VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR);
-		this.commitBatch();
+		this.commitBatch(IrisBench.C_BARRIER_COMPOSITE);
 	}
 
 	public void syncColorMipmapDispatch(long image, long counterBuffer) {
@@ -341,7 +345,7 @@ public class VulkanSynchronization {
 			VK_ACCESS_2_SHADER_READ_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR);
 		this.writeBuffer(counterBuffer, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
 			VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR);
-		this.commitBatch();
+		this.commitBatch(IrisBench.C_BARRIER_COMPUTE);
 	}
 
 	public void forgetImage(long image) {
@@ -398,7 +402,7 @@ public class VulkanSynchronization {
 		if (writes != 0) {
 			long source = this.globalWriteStages | this.globalReaderStages | (reads != 0 ? this.globalAvailableStages : 0L);
 			if (source != 0) {
-				emitBarrier(source, this.globalWriteAccess, stage, reads | writes);
+				emitBarrier(source, this.globalWriteAccess, stage, reads | writes, IrisBench.C_BARRIER_GLOBAL);
 			}
 			this.globalWriteStages = stage;
 			this.globalWriteAccess = writes;
@@ -411,7 +415,7 @@ public class VulkanSynchronization {
 		}
 
 		if (this.globalWriteStages != 0) {
-			emitBarrier(this.globalWriteStages | this.globalAvailableStages, this.globalWriteAccess, stage, reads);
+			emitBarrier(this.globalWriteStages | this.globalAvailableStages, this.globalWriteAccess, stage, reads, IrisBench.C_BARRIER_GLOBAL);
 			this.globalWriteStages = 0L;
 			this.globalWriteAccess = 0L;
 			this.globalAvailableStages = stage;
@@ -423,7 +427,7 @@ public class VulkanSynchronization {
 		}
 
 		if (this.globalAvailableStages != 0 && ((this.globalVisibleStage & stage) != stage || (reads & this.globalVisibleAccess) != reads)) {
-			emitBarrier(this.globalAvailableStages, 0L, stage, reads);
+			emitBarrier(this.globalAvailableStages, 0L, stage, reads, IrisBench.C_BARRIER_GLOBAL);
 			if (stage == this.globalVisibleStage) {
 				this.globalVisibleAccess |= reads;
 			} else if (reads == this.globalVisibleAccess) {
@@ -437,9 +441,10 @@ public class VulkanSynchronization {
 		this.globalReadersSyncedDst = 0L;
 	}
 
-	private static void emitBarrier(long srcStage, long srcAccess, long dstStage, long dstAccess) {
+	private static void emitBarrier(long srcStage, long srcAccess, long dstStage, long dstAccess, int categoryCounter) {
 		if (IrisBench.ENABLED) {
 			IrisBench.inc(IrisBench.C_IRIS_BARRIERS_EMITTED);
+			IrisBench.inc(categoryCounter);
 		}
 		try (var stack = MemoryStack.stackPush()) {
 			var memory = VkMemoryBarrier2.calloc(1, stack).sType$Default().srcStageMask(srcStage).srcAccessMask(srcAccess)

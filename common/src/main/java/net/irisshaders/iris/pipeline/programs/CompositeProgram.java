@@ -162,24 +162,26 @@ public class CompositeProgram {
 
 			cleanup.add(this.pipeline::close);
 
-			try (var stack = MemoryStack.stackPush()) {
-				var data = stack.calloc(4 * VERTEX_STRIDE).order(ByteOrder.nativeOrder());
-				float[] corners = {0, 0, 1, 0, 1, 1, 0, 1};
+			if (!Iris.getRenderBackend().usesSharedCompositeQuad()) {
+				try (var stack = MemoryStack.stackPush()) {
+					var data = stack.calloc(4 * VERTEX_STRIDE).order(ByteOrder.nativeOrder());
+					float[] corners = {0, 0, 1, 0, 1, 1, 0, 1};
 
-				for (int vertex = 0; vertex < 4; vertex++) {
-					int offset = vertex * VERTEX_STRIDE;
-					data.putFloat(offset, corners[vertex * 2]);
-					data.putFloat(offset + 4, corners[vertex * 2 + 1]);
-					data.putFloat(offset + 12, corners[vertex * 2]);
-					data.putFloat(offset + 16, corners[vertex * 2 + 1]);
+					for (int vertex = 0; vertex < 4; vertex++) {
+						int offset = vertex * VERTEX_STRIDE;
+						data.putFloat(offset, corners[vertex * 2]);
+						data.putFloat(offset + 4, corners[vertex * 2 + 1]);
+						data.putFloat(offset + 12, corners[vertex * 2]);
+						data.putFloat(offset + 16, corners[vertex * 2 + 1]);
+					}
+
+					this.vertices = RenderSystem.getDevice().createBuffer(() -> "Iris composite vertices", GpuBuffer.USAGE_VERTEX, data);
+					cleanup.add(this.vertices::close);
+
+					var indexData = stack.malloc(12).order(ByteOrder.nativeOrder());
+					indexData.asShortBuffer().put(new short[]{0, 1, 2, 2, 3, 0});
+					this.quadIndices = RenderSystem.getDevice().createBuffer(() -> "Iris composite indices", GpuBuffer.USAGE_INDEX, indexData);
 				}
-
-				this.vertices = RenderSystem.getDevice().createBuffer(() -> "Iris composite vertices", GpuBuffer.USAGE_VERTEX, data);
-				cleanup.add(this.vertices::close);
-
-				var indexData = stack.malloc(12).order(ByteOrder.nativeOrder());
-				indexData.asShortBuffer().put(new short[]{0, 1, 2, 2, 3, 0});
-				this.quadIndices = RenderSystem.getDevice().createBuffer(() -> "Iris composite indices", GpuBuffer.USAGE_INDEX, indexData);
 			}
 		} catch (RuntimeException | Error failure) {
 			for (var close : cleanup.reversed()) {
@@ -208,17 +210,19 @@ public class CompositeProgram {
 		int width = targets.getFirst().getWidth(0);
 		int height = targets.getFirst().getHeight(0);
 
-		try (var pass = backend.createCompositeRenderPass(this.name, this.pipeline, targets, width, height)) {
-			pass.setViewport((int) (viewport.viewportX() * width), (int) (viewport.viewportY() * height), (int) (width * viewport.scale()),
-				(int) (height * viewport.scale()));
-			pass.setVertexBuffer(0, this.vertices.slice());
-			pass.bindPipeline(this.pipeline);
+		if (!backend.drawCompositePass(this.name, this.pipeline, targets, viewport, width, height)) {
+			try (var pass = backend.createCompositeRenderPass(this.name, this.pipeline, targets, width, height)) {
+				pass.setViewport((int) (viewport.viewportX() * width), (int) (viewport.viewportY() * height), (int) (width * viewport.scale()),
+					(int) (height * viewport.scale()));
+				pass.setVertexBuffer(0, this.vertices.slice());
+				pass.bindPipeline(this.pipeline);
 
-			if (this.quadIndices == null) {
-				pass.draw(3, 1, 0, 0);
-			} else {
-				pass.setIndexBuffer(this.quadIndices, IndexType.SHORT);
-				pass.drawIndexed(6, 1, 0, 0, 0);
+				if (this.quadIndices == null) {
+					pass.draw(3, 1, 0, 0);
+				} else {
+					pass.setIndexBuffer(this.quadIndices, IndexType.SHORT);
+					pass.drawIndexed(6, 1, 0, 0, 0);
+				}
 			}
 		}
 		if (benchStart != 0L) {

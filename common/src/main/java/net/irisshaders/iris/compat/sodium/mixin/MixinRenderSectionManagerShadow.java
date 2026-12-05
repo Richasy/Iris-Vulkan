@@ -88,6 +88,8 @@ public abstract class MixinRenderSectionManagerShadow implements ShadowRenderLis
 	private boolean regularCameraChanged;
 	@Unique
 	private boolean shadowScopeActive;
+	@Unique
+	private boolean iris$shadowRenderListsDirty = true;
 
 	@Shadow(remap = false)
 	private void renderOutOfGraph(Viewport viewport, FogParameters fogParameters) {
@@ -148,6 +150,9 @@ public abstract class MixinRenderSectionManagerShadow implements ShadowRenderLis
 			this.shadowScopeActive = true;
 			this.regularTree = this.renderTree;
 			this.renderTree = this.shadowTree;
+			this.needsRenderListUpdate = false;
+			this.needsGraphUpdate = false;
+			this.cameraChanged = false;
 		}
 
 		this.iris$swapToShadowRenderLists();
@@ -223,6 +228,30 @@ public abstract class MixinRenderSectionManagerShadow implements ShadowRenderLis
 		}
 	}
 
+	@Inject(method = "updateChunks", at = @At("HEAD"), cancellable = true, remap = false)
+	private void iris$skipUpdateChunksDuringShadow(Viewport viewport, boolean updateChunksImmediately, CallbackInfo ci) {
+		if (ShadowRenderingState.areShadowsCurrentlyBeingRendered()) {
+			ci.cancel();
+		}
+	}
+
+	@Inject(method = "tickVisibleRenders", at = @At("HEAD"), cancellable = true, remap = false)
+	private void iris$skipTickVisibleRendersDuringShadow(CallbackInfo ci) {
+		if (ShadowRenderingState.areShadowsCurrentlyBeingRendered()) {
+			ci.cancel();
+		}
+	}
+
+	@Inject(method = "markGraphDirty", at = @At("HEAD"), remap = false)
+	private void iris$markShadowRenderListsDirty(CallbackInfo ci) {
+		this.iris$shadowRenderListsDirty = true;
+	}
+
+	@Inject(method = "processChunkBuilds", at = @At(value = "INVOKE", target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/RenderSectionManager;invalidateRenderLists()V"), remap = false)
+	private void iris$markShadowRenderListsDirtyOnBuild(Viewport viewport, UniformBufferManager uniforms, CallbackInfo ci) {
+		this.iris$shadowRenderListsDirty = true;
+	}
+
 	@WrapMethod(method = "finalizeRenderLists", remap = false)
 	private void finalizeShadowRenderLists(Camera camera, Viewport viewport, FogParameters fogParameters, boolean updateChunksImmediately,
 		Operation<Void> original) {
@@ -233,9 +262,21 @@ public abstract class MixinRenderSectionManagerShadow implements ShadowRenderLis
 
 		this.iris$swapToShadowRenderLists();
 
-		this.renderOutOfGraph(viewport, fogParameters);
-		this.shadowRenderLists = this.renderLists;
-		this.shadowTaskLists = this.taskLists;
+		boolean needsRebuild = this.iris$shadowRenderListsDirty
+			|| this.cameraChanged
+			|| this.needsGraphUpdate
+			|| this.needsRenderListUpdate
+			|| updateChunksImmediately
+			|| this.shadowRenderLists == SortedRenderLists.empty();
+		if (needsRebuild) {
+			this.renderOutOfGraph(viewport, fogParameters);
+			this.shadowRenderLists = this.renderLists;
+			this.shadowTaskLists = this.taskLists;
+			this.iris$shadowRenderListsDirty = false;
+		} else {
+			this.renderLists = this.shadowRenderLists;
+			this.taskLists = this.shadowTaskLists;
+		}
 
 		this.needsRenderListUpdate = false;
 		this.needsGraphUpdate = false;

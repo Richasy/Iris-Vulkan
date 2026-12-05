@@ -17,7 +17,8 @@ public class VulkanBindingState {
 	private long[] pushDescData = new long[32];
 	private long pushUniformLayout;
 	private int pushUniformSize;
-	private byte[] pushUniformData = new byte[128];
+	private long[] pushUniformWords = new long[16];
+	private byte[] pushUniformTail = new byte[7];
 	private long zeroVertexBuffer;
 	private int zeroVertexBinding = -1;
 
@@ -84,23 +85,40 @@ public class VulkanBindingState {
 			return false;
 		}
 		long addr = MemoryUtil.memAddress(data);
+		int words = size >>> 3;
+		int tail = size & 7;
 		if (this.pushUniformLayout == pipelineLayout && this.pushUniformSize == size) {
 			boolean same = true;
-			for (int i = 0; i < size; i++) {
-				if (this.pushUniformData[i] != MemoryUtil.memGetByte(addr + i)) {
+			for (int i = 0; i < words; i++) {
+				if (this.pushUniformWords[i] != MemoryUtil.memGetLong(addr + ((long) i << 3))) {
 					same = false;
 					break;
+				}
+			}
+			if (same && tail != 0) {
+				long tailBase = addr + ((long) words << 3);
+				for (int i = 0; i < tail; i++) {
+					if (this.pushUniformTail[i] != MemoryUtil.memGetByte(tailBase + i)) {
+						same = false;
+						break;
+					}
 				}
 			}
 			if (same) {
 				return false;
 			}
 		}
-		if (this.pushUniformData.length < size) {
-			this.pushUniformData = new byte[size];
+		if (this.pushUniformWords.length < words) {
+			this.pushUniformWords = new long[words];
 		}
-		for (int i = 0; i < size; i++) {
-			this.pushUniformData[i] = MemoryUtil.memGetByte(addr + i);
+		for (int i = 0; i < words; i++) {
+			this.pushUniformWords[i] = MemoryUtil.memGetLong(addr + ((long) i << 3));
+		}
+		if (tail != 0) {
+			long tailBase = addr + ((long) words << 3);
+			for (int i = 0; i < tail; i++) {
+				this.pushUniformTail[i] = MemoryUtil.memGetByte(tailBase + i);
+			}
 		}
 		this.pushUniformLayout = pipelineLayout;
 		this.pushUniformSize = size;

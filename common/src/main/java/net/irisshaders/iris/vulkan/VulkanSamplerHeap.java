@@ -36,6 +36,23 @@ public class VulkanSamplerHeap implements AutoCloseable {
 	private volatile long pool;
 	private boolean closed;
 
+	// Command-buffer-level Set 0 binding cache (Set 0 persists across vkCmdBeginRenderPass / vkCmdEndRenderPass).
+	private static VkCommandBuffer lastGraphicsCmd;
+	private static long lastGraphicsSet;
+	private static int lastGraphicsEpoch;
+	private static VkCommandBuffer lastComputeCmd;
+	private static long lastComputeSet;
+	private static int lastComputeEpoch;
+
+	public static void invalidateGraphicsSet() {
+		lastGraphicsCmd = null;
+	}
+
+	public static void invalidateAllBoundSets() {
+		lastGraphicsCmd = null;
+		lastComputeCmd = null;
+	}
+
 	public VulkanSamplerHeap(VulkanDevice device, VulkanDescriptorLayouts sharedLayouts) {
 		this.device = device.vkDevice();
 		this.sharedLayouts = sharedLayouts;
@@ -177,6 +194,18 @@ public class VulkanSamplerHeap implements AutoCloseable {
 
 	public void bind(Frame frame, VkCommandBuffer command, int bindPoint, VulkanBindingState state) {
 		frame.flushDescriptors();
+		if (bindPoint == VK10.VK_PIPELINE_BIND_POINT_GRAPHICS) {
+			if (lastGraphicsCmd == command && lastGraphicsSet == frame.set && lastGraphicsEpoch == frame.nonUpdateAfterBindEpoch) {
+				if (state != null) {
+					state.descriptorSet(frame.set, frame.nonUpdateAfterBindEpoch);
+				}
+				return;
+			}
+		} else if (bindPoint == VK10.VK_PIPELINE_BIND_POINT_COMPUTE) {
+			if (lastComputeCmd == command && lastComputeSet == frame.set && lastComputeEpoch == frame.nonUpdateAfterBindEpoch) {
+				return;
+			}
+		}
 		if (state != null && bindPoint == VK10.VK_PIPELINE_BIND_POINT_GRAPHICS
 			&& !state.descriptorSet(frame.set, frame.nonUpdateAfterBindEpoch)) {
 			return;
@@ -186,6 +215,15 @@ public class VulkanSamplerHeap implements AutoCloseable {
 			VK10.vkCmdBindDescriptorSets(command, bindPoint,
 				bindPoint == VK10.VK_PIPELINE_BIND_POINT_GRAPHICS ? this.sharedLayouts.graphicsLayout() : this.sharedLayouts.computeLayout(),
 				VulkanHeapLayout.DESCRIPTOR_SET, sets, null);
+			if (bindPoint == VK10.VK_PIPELINE_BIND_POINT_GRAPHICS) {
+				lastGraphicsCmd = command;
+				lastGraphicsSet = frame.set;
+				lastGraphicsEpoch = frame.nonUpdateAfterBindEpoch;
+			} else if (bindPoint == VK10.VK_PIPELINE_BIND_POINT_COMPUTE) {
+				lastComputeCmd = command;
+				lastComputeSet = frame.set;
+				lastComputeEpoch = frame.nonUpdateAfterBindEpoch;
+			}
 			if (IrisBench.ENABLED) {
 				IrisBench.inc(IrisBench.C_VK_BIND_SET0);
 			}
@@ -402,6 +440,10 @@ public class VulkanSamplerHeap implements AutoCloseable {
 			if (frameUniforms != null) {
 				this.writeFrameUniforms(frameUniforms);
 			}
+		}
+
+		public long submission() {
+			return this.submission;
 		}
 
 		public void writeBuffer(int index, GpuBufferSlice slice) {

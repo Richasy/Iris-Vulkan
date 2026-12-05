@@ -1,6 +1,7 @@
 package net.irisshaders.iris.vulkan;
 
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView;
@@ -13,6 +14,7 @@ import net.irisshaders.iris.samplers.ProgramSamplers;
 import net.irisshaders.iris.samplers.SamplerHeapLayout;
 import net.irisshaders.iris.shaderpack.FilledIndirectPointer;
 import net.irisshaders.iris.uniforms.buffer.DrawUniforms;
+import org.joml.Vector4fc;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.KHRPushDescriptor;
 import org.lwjgl.vulkan.VK10;
@@ -38,6 +40,7 @@ public class VulkanShaderBindings {
 	private final DrawSamplerEntry[] drawSamplers;
 	private final DrawResourceEntry[] drawResources;
 	private final ShaderStorageBuffer[] packStorageBuffers;
+	private final boolean[] packStorageBufferWrites;
 	private final long sampledStages;
 	private final long storageImageStages;
 	private final long storageBufferStages;
@@ -47,6 +50,7 @@ public class VulkanShaderBindings {
 	private final int drawTexelCount;
 	private final boolean hasDrawBuffers;
 	private final long drawLayout;
+	private long lastValidatedSubmission = Long.MIN_VALUE;
 	// Reusable scratch array for Set 1 push descriptor deduplication (render-thread only).
 	private long[] resolvedDrawValues;
 
@@ -121,7 +125,7 @@ public class VulkanShaderBindings {
 				buffers = true;
 			}
 			drawResourceList.add(new DrawResourceEntry(descriptor.binding(), descriptorType(descriptor), isImage,
-				imageBinding, descriptor.name()));
+				imageBinding, descriptor.name(), descriptor.access().writes()));
 		}
 		this.drawResources = drawResourceList.toArray(DrawResourceEntry[]::new);
 		long sSampled = 0L;
@@ -129,6 +133,7 @@ public class VulkanShaderBindings {
 		long sStorageBuf = 0L;
 		long sUniform = 0L;
 		var ssboMap = new LinkedHashMap<Integer, ShaderStorageBuffer>();
+		var ssboWriteMap = new LinkedHashMap<Integer, Boolean>();
 		for (var descriptor : shader.layout().descriptors()) {
 			long stages = pipelineStageMask(descriptor);
 			switch (descriptor.kind()) {
@@ -137,15 +142,22 @@ public class VulkanShaderBindings {
 				case STORAGE_BUFFER -> {
 					sStorageBuf |= stages;
 					int first = descriptor.originalBinding() == null ? 0 : descriptor.originalBinding();
+					boolean writes = descriptor.access().writes();
 					for (int i = 0; i < descriptor.count(); i++) {
 						int binding = Math.addExact(first, i);
 						ssboMap.putIfAbsent(binding, this.pack.storageBuffer(binding));
+						ssboWriteMap.merge(binding, writes, Boolean::logicalOr);
 					}
 				}
 				case UNIFORM_BUFFER -> sUniform |= stages;
 			}
 		}
 		this.packStorageBuffers = ssboMap.values().toArray(ShaderStorageBuffer[]::new);
+		this.packStorageBufferWrites = new boolean[this.packStorageBuffers.length];
+		int sbIdx = 0;
+		for (var entry : ssboMap.entrySet()) {
+			this.packStorageBufferWrites[sbIdx++] = Boolean.TRUE.equals(ssboWriteMap.get(entry.getKey()));
+		}
 		this.sampledStages = sSampled;
 		this.storageImageStages = sStorageImg;
 		this.storageBufferStages = sStorageBuf;
@@ -198,7 +210,38 @@ public class VulkanShaderBindings {
 			sync.sync(VulkanSynchronization.GRAPHICS, VulkanSynchronization.GRAPHICS_READS, VulkanSynchronization.GRAPHICS_WRITES);
 			return;
 		}
-		// Flush any deferred clears on sampled or storage images before recording the batch barrier.
+		this.syncCompositeShared(sync, textures);
+		var colors = descriptor.colorAttachments();
+		for (int i = 0; i < colors.size(); i++) {
+			var att = colors.get(i);
+			if (att == null) continue;
+			long img = ((VulkanGpuTexture) att.textureView().texture()).vkImage();
+			long attReads = (anyBlend || att.clearValue().isEmpty()) ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT_KHR : 0L;
+			sync.writeImage(img, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR, attReads, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR);
+		}
+		sync.commitBatch(IrisBench.C_BARRIER_COMPOSITE);
+	}
+
+	public void syncForCompositePass(VulkanSynchronization sync, VulkanTextureState textures,
+		List<GpuTextureView> colors, Vector4fc[] clearColors, boolean anyBlend) {
+		if (this.drawTexelCount > 0 || this.hasDrawBuffers) {
+			textures.flush();
+			sync.sync(VulkanSynchronization.GRAPHICS, VulkanSynchronization.GRAPHICS_READS, VulkanSynchronization.GRAPHICS_WRITES);
+			return;
+		}
+		this.syncCompositeShared(sync, textures);
+		for (int i = 0; i < colors.size(); i++) {
+			var view = colors.get(i);
+			if (view == null) continue;
+			long img = ((VulkanGpuTexture) view.texture()).vkImage();
+			boolean cleared = clearColors != null && clearColors[i] != null;
+			long attReads = (anyBlend || !cleared) ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT_KHR : 0L;
+			sync.writeImage(img, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR, attReads, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR);
+		}
+		sync.commitBatch(IrisBench.C_BARRIER_COMPOSITE);
+	}
+
+	private void syncCompositeShared(VulkanSynchronization sync, VulkanTextureState textures) {
 		long readStage = this.sampledStages != 0L ? this.sampledStages : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR;
 		long imgStorageStage = this.storageImageStages != 0L ? this.storageImageStages : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR;
 		long bufStorageStage = this.storageBufferStages != 0L ? this.storageBufferStages : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR;
@@ -243,13 +286,21 @@ public class VulkanShaderBindings {
 					? ((VulkanImage) ib.image().get()).getImage()
 					: ((VulkanGpuTexture) ib.texture().get().texture()).vkImage();
 				if (img != 0L) {
-					sync.writeImage(img, imgStorageStage, VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR);
+					if (res.writes()) {
+						sync.writeImage(img, imgStorageStage, VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR);
+					} else {
+						sync.readImage(img, imgStorageStage, VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR);
+					}
 				}
 			}
 		}
 		for (int i = 0; i < this.packStorageBuffers.length; i++) {
 			long buf = ((VulkanGpuBuffer) this.packStorageBuffers[i].buffer()).vkBuffer();
-			sync.writeBuffer(buf, bufStorageStage, VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR);
+			if (this.packStorageBufferWrites[i]) {
+				sync.writeBuffer(buf, bufStorageStage, VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR);
+			} else {
+				sync.readBuffer(buf, bufStorageStage, VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR);
+			}
 		}
 		if (this.uniformStages != 0L) {
 			long frameUbo = this.heap.frameUniformsBuffer();
@@ -257,15 +308,6 @@ public class VulkanShaderBindings {
 				sync.readBuffer(frameUbo, this.uniformStages, VK_ACCESS_2_UNIFORM_READ_BIT_KHR);
 			}
 		}
-		var colors = descriptor.colorAttachments();
-		for (int i = 0; i < colors.size(); i++) {
-			var att = colors.get(i);
-			if (att == null) continue;
-			long img = ((VulkanGpuTexture) att.textureView().texture()).vkImage();
-			long attReads = (anyBlend || att.clearValue().isEmpty()) ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT_KHR : 0L;
-			sync.writeImage(img, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR, attReads, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR);
-		}
-		sync.commitBatch();
 	}
 
 	public void syncForComputePass(VulkanSynchronization sync, VulkanTextureState textures, FilledIndirectPointer indirect) {
@@ -317,15 +359,23 @@ public class VulkanShaderBindings {
 					? ((VulkanImage) ib.image().get()).getImage()
 					: ((VulkanGpuTexture) ib.texture().get().texture()).vkImage();
 				if (img != 0L) {
-					sync.writeImage(img, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
-						VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR);
+					if (res.writes()) {
+						sync.writeImage(img, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
+							VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR);
+					} else {
+						sync.readImage(img, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR);
+					}
 				}
 			}
 		}
 		for (int i = 0; i < this.packStorageBuffers.length; i++) {
 			long buf = ((VulkanGpuBuffer) this.packStorageBuffers[i].buffer()).vkBuffer();
-			sync.writeBuffer(buf, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
-				VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR);
+			if (this.packStorageBufferWrites[i]) {
+				sync.writeBuffer(buf, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
+					VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR);
+			} else {
+				sync.readBuffer(buf, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR);
+			}
 		}
 		if (this.uniformStages != 0L) {
 			long frameUbo = this.heap.frameUniformsBuffer();
@@ -337,7 +387,7 @@ public class VulkanShaderBindings {
 			sync.readBuffer(((VulkanGpuBuffer) indirect.buffer()).vkBuffer(),
 				VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT_KHR, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT_KHR);
 		}
-		sync.commitBatch();
+		sync.commitBatch(IrisBench.C_BARRIER_COMPUTE);
 	}
 
 	public void bind(VkCommandBuffer command, long layout, int bindPoint, DrawUniforms uniforms) {
@@ -353,7 +403,9 @@ public class VulkanShaderBindings {
 	public void bind(VkCommandBuffer command, long layout, int bindPoint, DrawUniforms uniforms, VulkanBindingState state) {
 		long benchStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 		var frame = this.heap.frame();
-		if (state == null || state.packSamplersNeedValidation(this)) {
+		long submission = frame.submission();
+		if (this.lastValidatedSubmission != submission) {
+			this.lastValidatedSubmission = submission;
 			for (int i = 0; i < this.packSamplers.length; i++) {
 				var entry = this.packSamplers[i];
 				this.pack.updatePackSampler(this.heap, frame, entry.imageIndex(), entry.samplerIndex(), entry.binding(), entry.comparison());
@@ -512,7 +564,7 @@ public class VulkanShaderBindings {
 	private record DrawSamplerEntry(int dstBinding, int dstArrayElement, TextureBinding texture, LongSupplier texelBuffer, boolean comparison) {
 	}
 
-	private record DrawResourceEntry(int dstBinding, int descriptorType, boolean isImage, ProgramSamplers.ImageBinding imageBinding, String name) {
+	private record DrawResourceEntry(int dstBinding, int descriptorType, boolean isImage, ProgramSamplers.ImageBinding imageBinding, String name, boolean writes) {
 	}
 
 }

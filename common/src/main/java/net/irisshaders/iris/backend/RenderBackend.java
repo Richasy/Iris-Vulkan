@@ -8,6 +8,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import net.irisshaders.iris.gl.texture.TextureType;
+import net.irisshaders.iris.gl.framebuffer.ViewportData;
 import net.irisshaders.iris.pipeline.transform.PatchedShader;
 import net.irisshaders.iris.samplers.PackSamplers;
 import net.irisshaders.iris.samplers.ProgramSamplers;
@@ -43,6 +44,15 @@ public interface RenderBackend extends AutoCloseable {
 	default IrisRenderPass createCompositeRenderPass(String name, GraphicsPipeline pipeline, List<GpuTextureView> colors,
 		int width, int height) {
 		return this.createRenderPass(name, pipeline.framebuffer(), colors, null, new Vector2i(width, height));
+	}
+
+	default boolean drawCompositePass(String name, GraphicsPipeline pipeline, List<GpuTextureView> colors,
+		ViewportData viewport, int width, int height) {
+		return false;
+	}
+
+	default boolean usesSharedCompositeQuad() {
+		return false;
 	}
 
 	default void copyTextures(List<TextureCopy> copies) {

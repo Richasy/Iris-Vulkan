@@ -73,6 +73,52 @@ public class VulkanTextureState {
 			descriptor.renderArea()) : descriptor;
 	}
 
+	/**
+	 * Zero-allocation clear consumption for direct Vulkan composite passes.
+	 * Populates outClears[i] with the pending clear color for colors.get(i), or null when LOAD_OP_LOAD should be used.
+	 */
+	public boolean takeClearsDirect(List<GpuTextureView> colors, int width, int height, Vector4fc[] outClears) {
+		int count = colors.size();
+		if (this.clears.isEmpty()) {
+			for (int i = 0; i < count; i++) {
+				outClears[i] = null;
+			}
+			return false;
+		}
+		for (int i = 0; i < count; i++) {
+			var view = colors.get(i);
+			if (view == null) continue;
+			long img = ((VulkanGpuTexture) view.texture()).vkImage();
+			if (this.clears.containsKey(img) && (view.baseMipLevel() != 0 || view.mipLevels() != 1
+				|| width != view.getWidth(0) || height != view.getHeight(0))) {
+				this.flush();
+				for (int j = 0; j < count; j++) {
+					outClears[j] = null;
+				}
+				return false;
+			}
+		}
+		boolean any = false;
+		for (int i = 0; i < count; i++) {
+			var view = colors.get(i);
+			if (view == null) {
+				outClears[i] = null;
+				continue;
+			}
+			if (view.baseMipLevel() == 0 && view.mipLevels() == 1
+				&& width == view.getWidth(0) && height == view.getHeight(0)) {
+				var clear = this.clears.remove(((VulkanGpuTexture) view.texture()).vkImage());
+				if (clear != null) {
+					outClears[i] = clear.color();
+					any = true;
+					continue;
+				}
+			}
+			outClears[i] = null;
+		}
+		return any;
+	}
+
 	public void beforeAccess(GpuTexture texture) {
 		if (!this.clears.isEmpty() && this.clears.containsKey(((VulkanGpuTexture) texture).vkImage())) {
 			this.flush();

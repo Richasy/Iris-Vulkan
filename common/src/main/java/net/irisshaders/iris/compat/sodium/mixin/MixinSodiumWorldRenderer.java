@@ -21,7 +21,6 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -48,7 +47,7 @@ public class MixinSodiumWorldRenderer implements ShadowRenderListAccess {
 	@Shadow
 	private UniformBufferManager uniformBufferManager;
 	@Unique
-	private float lastSunAngle;
+	private float lastSunAngle = Float.NaN;
 
 	@Unique
 	private boolean iris$shadowScopeActive;
@@ -142,25 +141,15 @@ public class MixinSodiumWorldRenderer implements ShadowRenderListAccess {
 		}
 	}
 
-
-	@Redirect(method = "setupTerrain", remap = false, at = @At(value = "INVOKE", target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/RenderSectionManager;needsUpdate()Z", ordinal = 0, remap = false))
-	private boolean iris$forceChunkGraphRebuildInShadowPass(RenderSectionManager instance) {
+	@WrapOperation(method = "setupTerrain", remap = false, at = @At(value = "INVOKE", target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/RenderSectionManager;needsUpdate()Z"))
+	private boolean iris$forceEndGraphRebuild(RenderSectionManager instance, Operation<Boolean> original) {
 		if (ShadowRenderingState.areShadowsCurrentlyBeingRendered()) {
 			float sunAngle = Minecraft.getInstance().gameRenderer.mainCamera().attributeProbe()
 				.getValue(EnvironmentAttributes.SUN_ANGLE, CapturedRenderingState.INSTANCE.getTickDelta());
-			if (lastSunAngle != sunAngle) {
+			if (Float.isNaN(lastSunAngle) || Math.abs(lastSunAngle - sunAngle) >= 1.0e-4f) {
 				lastSunAngle = sunAngle;
-				return true;
+				instance.markGraphDirty();
 			}
-		}
-
-		return instance.needsUpdate();
-	}
-
-	@WrapOperation(method = "setupTerrain", at = @At(value = "INVOKE", target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/RenderSectionManager;needsUpdate()Z"))
-	private boolean iris$forceEndGraphRebuild(RenderSectionManager instance, Operation<Boolean> original) {
-		if (ShadowRenderingState.areShadowsCurrentlyBeingRendered()) {
-			// TODO: Detect when the sun/moon isn't moving
 			return false;
 		} else {
 			return original.call(instance);
