@@ -25,6 +25,7 @@ import net.irisshaders.iris.pathways.HandRenderer;
 import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
 import net.irisshaders.iris.pipeline.WorldRenderingPhase;
 import net.irisshaders.iris.pipeline.WorldRenderingPipeline;
+import net.irisshaders.iris.shadows.ShadowEntityStateCache;
 import net.irisshaders.iris.uniforms.CapturedRenderingState;
 import net.irisshaders.iris.uniforms.IrisTimeUniforms;
 import net.irisshaders.iris.uniforms.SystemTimeUniforms;
@@ -207,6 +208,7 @@ public abstract class MixinLevelRenderer {
 		}
 		pipeline.finalizeLevelRendering();
 		pipeline = null;
+		ShadowEntityStateCache.clear();
 
 		if (!warned) {
 			warned = true;

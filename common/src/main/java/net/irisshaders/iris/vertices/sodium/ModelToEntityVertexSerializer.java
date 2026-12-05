@@ -21,13 +21,18 @@ public class ModelToEntityVertexSerializer implements VertexSerializer {
 
 	@Override
 	public void serialize(long srcBase, long dstBase, int vertexCount) {
+		serializeFast(srcBase, dstBase, vertexCount);
+	}
+
+	public static void serializeFast(long srcBase, long dstBase, int vertexCount) {
 		final int quadCount = vertexCount >> 2; // divide by 4
 
 		final short entity = (short) CapturedRenderingState.INSTANCE.getCurrentRenderedEntity();
 		final short blockEntity = (short) CapturedRenderingState.INSTANCE.getCurrentRenderedBlockEntity();
 		final short item = (short) CapturedRenderingState.INSTANCE.getCurrentRenderedItem();
-		final int packedIds = LITTLE_ENDIAN ? (entity & 0xFFFF) | ((blockEntity & 0xFFFF) << 16)
-			: ((entity & 0xFFFF) << 16) | (blockEntity & 0xFFFF);
+		final long packedIds = LITTLE_ENDIAN
+			? (entity & 0xFFFFL) | ((blockEntity & 0xFFFFL) << 16) | ((item & 0xFFFFL) << 32)
+			: ((entity & 0xFFFFL) << 48) | ((blockEntity & 0xFFFFL) << 32) | ((item & 0xFFFFL) << 16);
 
 		long src = srcBase;
 		long dst = dstBase;
@@ -85,8 +90,7 @@ public class ModelToEntityVertexSerializer implements VertexSerializer {
 				MemoryUtil.memPutLong(writeDst + 24, data3);
 				MemoryUtil.memPutInt(writeDst + 32, data4);
 
-				MemoryUtil.memPutInt(writeDst + 36, packedIds);
-				MemoryUtil.memPutShort(writeDst + 40, item);
+				MemoryUtil.memPutLong(writeDst + 36, packedIds);
 
 				MemoryUtil.memPutLong(writeDst + MIDCOORD, packedMid);
 
