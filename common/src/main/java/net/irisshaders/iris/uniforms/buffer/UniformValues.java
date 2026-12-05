@@ -40,11 +40,17 @@ public class UniformValues implements DynamicUniformHolder, AutoCloseable {
 	private final Set<String> external = new HashSet<>();
 	private ShaderResourceLayout layout;
 	private ByteBuffer data;
+	private ByteBuffer readOnlyView;
 
 	public UniformValues(ShaderResourceLayout layout) {
 		this.layout = layout;
 		this.data = MemoryUtil.memAlloc(layout.uniformBufferSize());
 		MemoryUtil.memSet(this.data, 0);
+		this.readOnlyView = this.data.slice(0, layout.uniformBufferSize()).asReadOnlyBuffer().order(ByteOrder.nativeOrder());
+	}
+
+	protected ByteBuffer rawData() {
+		return this.data;
 	}
 
 	public ShaderResourceLayout getLayout() {
@@ -101,12 +107,14 @@ public class UniformValues implements DynamicUniformHolder, AutoCloseable {
 		MemoryUtil.memFree(this.data);
 		this.layout = resolved;
 		this.data = replacement;
+		this.readOnlyView = this.data.slice(0, resolved.uniformBufferSize()).asReadOnlyBuffer().order(ByteOrder.nativeOrder());
 	}
 
 	@Override
 	public void close() {
 		MemoryUtil.memFree(this.data);
 		this.data = null;
+		this.readOnlyView = null;
 	}
 
 	public boolean bindCachedUniform(CachedUniform uniform) {
@@ -212,7 +220,7 @@ public class UniformValues implements DynamicUniformHolder, AutoCloseable {
 
 	/** Borrowed view, valid until the layout is replaced or these values are closed. */
 	public ByteBuffer data() {
-		return this.data.slice(0, this.layout.uniformBufferSize()).asReadOnlyBuffer().order(ByteOrder.nativeOrder());
+		return this.readOnlyView;
 	}
 
 	public void set1i(String name, int value) {

@@ -79,6 +79,10 @@ public class VulkanPackResources implements PackResources {
 		return this.descriptors.get(slot);
 	}
 
+	public ShaderStorageBuffer storageBuffer(int binding) {
+		return this.pack.getStorageBuffer(binding);
+	}
+
 	public VulkanSamplerHeap getSamplerHeap() {
 		if (this.heap == null) {
 			var backend = (VulkanRenderBackend) Iris.getRenderBackend();

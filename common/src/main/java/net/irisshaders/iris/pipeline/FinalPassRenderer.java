@@ -8,6 +8,8 @@ import it.unimi.dsi.fastutil.ints.IntList;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
 import net.irisshaders.iris.features.FeatureFlags;
 import net.irisshaders.iris.gl.IrisRenderSystem;
+import net.irisshaders.iris.Iris;
+import net.irisshaders.iris.backend.RenderBackend;
 import net.irisshaders.iris.gl.buffer.ShaderStorageBufferHolder;
 import net.irisshaders.iris.gl.framebuffer.ViewportData;
 import net.irisshaders.iris.gl.sampler.GlSampler;
@@ -65,6 +67,7 @@ public class FinalPassRenderer {
 	private final Object2ObjectMap<String, TextureAccess> customTextureIds;
 	private final CustomUniforms customUniforms;
 	private final IrisRenderingPipeline pipeline;
+	private final java.util.ArrayList<RenderBackend.TextureCopy> swapCopyScratch;
 
 	public FinalPassRenderer(IrisRenderingPipeline pipeline, ProgramSet pack, RenderTargets renderTargets, TextureAccess noiseTexture,
 		ShaderStorageBufferHolder holder, FrameUpdateNotifier updateNotifier, ImmutableSet<Integer> flippedBuffers,
@@ -128,6 +131,7 @@ public class FinalPassRenderer {
 		});
 
 		this.swapPasses = swapPasses.build();
+		this.swapCopyScratch = new java.util.ArrayList<>(this.swapPasses.size());
 	}
 
 	private static void resetRenderTarget(RenderTarget target) {
@@ -182,10 +186,16 @@ public class FinalPassRenderer {
 			resetRenderTarget(renderTargets.get(i));
 		}
 
-		for (SwapPass swap : this.swapPasses) {
-			var target = this.renderTargets.get(swap.target);
-			RenderSystem.getDevice().createCommandEncoder().copyTextureToTexture(target.getTextureView(true, false).texture(),
-				target.getTextureView(false, false).texture(), 0, 0, 0, 0, 0, target.getWidth(), target.getHeight());
+		if (!this.swapPasses.isEmpty()) {
+			this.swapCopyScratch.clear();
+			for (int i = 0; i < this.swapPasses.size(); i++) {
+				var target = this.renderTargets.get(this.swapPasses.get(i).target);
+				this.swapCopyScratch.add(new RenderBackend.TextureCopy(
+					target.getTextureView(true, false).texture(),
+					target.getTextureView(false, false).texture(),
+					target.getWidth(), target.getHeight()));
+			}
+			Iris.getRenderBackend().copyTextures(this.swapCopyScratch);
 		}
 	}
 

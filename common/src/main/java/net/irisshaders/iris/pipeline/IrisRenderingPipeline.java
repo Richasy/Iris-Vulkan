@@ -11,6 +11,7 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMaps;
 import net.irisshaders.iris.Iris;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.compat.dh.DHCompat;
 import net.irisshaders.iris.features.FeatureFlags;
 import net.irisshaders.iris.gl.GLDebug;
@@ -927,6 +928,7 @@ public class IrisRenderingPipeline implements WorldRenderingPipeline, ShaderRend
 
 	@Override
 	public void beginLevelRendering() {
+		long benchStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 		this.preparePipelines();
 
 		isRenderingWorld = true;
@@ -1049,15 +1051,25 @@ public class IrisRenderingPipeline implements WorldRenderingPipeline, ShaderRend
 		beginRenderer.renderAll();
 
 		isBeforeTranslucent = true;
+		if (benchStart != 0L) {
+			IrisBench.addTime(IrisBench.T_BEGIN_LEVEL, System.nanoTime() - benchStart);
+		}
 	}
 
 	@Override
 	public void renderShadows(LevelRendererAccessor worldRenderer, Camera playerCamera, CameraRenderState renderState) {
+		long benchStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 		if (shadowRenderer != null) {
 			this.shadowRenderer.renderShadows(worldRenderer, playerCamera, renderState);
 		}
 
+		long prepStart = benchStart != 0L ? System.nanoTime() : 0L;
 		prepareRenderer.renderAll();
+		if (benchStart != 0L) {
+			long now = System.nanoTime();
+			IrisBench.addTime(IrisBench.T_SHADOW_PREPARE_PASS, now - prepStart);
+			IrisBench.addTime(IrisBench.T_SHADOWS, now - benchStart);
+		}
 	}
 
 	@Override
@@ -1076,13 +1088,18 @@ public class IrisRenderingPipeline implements WorldRenderingPipeline, ShaderRend
 
 	@Override
 	public void beginHand() {
+		long benchStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 		centerDepthSampler.sampleCenterDepth();
 
 		renderTargets.copyPreHandDepth();
+		if (benchStart != 0L) {
+			IrisBench.addTime(IrisBench.T_HAND_PREP, System.nanoTime() - benchStart);
+		}
 	}
 
 	@Override
 	public void beginTranslucents() {
+		long benchStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 		if (destroyed) {
 			throw new IllegalStateException("Tried to use a destroyed world rendering pipeline");
 		}
@@ -1095,20 +1112,31 @@ public class IrisRenderingPipeline implements WorldRenderingPipeline, ShaderRend
 
 		deferredRenderer.renderAll();
 		DHCompat.renderLodPass(true);
+		if (benchStart != 0L) {
+			IrisBench.addTime(IrisBench.T_DEFERRED, System.nanoTime() - benchStart);
+		}
 	}
 
 	@Override
 	public void finalizeLevelRendering() {
+		long benchStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 		isRenderingWorld = false;
 		removePhaseIfNeeded();
 
 		this.compositeRenderer.renderAll();
 		this.finalPassRenderer.renderFinalPass();
+		if (benchStart != 0L) {
+			IrisBench.addTime(IrisBench.T_COMPOSITE_FINAL, System.nanoTime() - benchStart);
+		}
 	}
 
 	@Override
 	public void finalizeGameRendering() {
+		long benchStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
 		this.colorSpaceConverter.process(Minecraft.getInstance().gameRenderer.mainRenderTarget().getColorTextureView());
+		if (benchStart != 0L) {
+			IrisBench.addTime(IrisBench.T_COLOR_SPACE, System.nanoTime() - benchStart);
+		}
 	}
 
 	@Override

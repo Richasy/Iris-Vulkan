@@ -5,6 +5,7 @@ import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.backend.vulkan.VulkanConst;
+import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView;
 import it.unimi.dsi.fastutil.objects.Object2BooleanAVLTreeMap;
 import it.unimi.dsi.fastutil.objects.Object2BooleanMap;
@@ -221,6 +222,9 @@ public class VulkanColorMipmaps implements AutoCloseable {
 		var sampler = heap.sampler(new GlSampler.Description(false, false, false, false, true));
 		var mipResources = this.resources.computeIfAbsent(texture, this::createResources);
 		var levels = mipResources.levels;
+		var sync = ((VulkanRenderBackend) Iris.getRenderBackend()).synchronization();
+		long vkImage = ((VulkanGpuTexture) texture).vkImage();
+		long counterBuffer = heap.mipmapCounter().vkBuffer();
 
 		try (var stack = MemoryStack.stackPush()) {
 			var constants = stack.mallocInt(5);
@@ -245,8 +249,7 @@ public class VulkanColorMipmaps implements AutoCloseable {
 				int groupsX = area ? (Math.max(1, width / 2) + 15) / 16 : (width + 63) / 64;
 				int groupsY = area ? (Math.max(1, height / 2) + 15) / 16 : (height + 63) / 64;
 				int groups = Math.multiplyExact(groupsX, groupsY);
-				Iris.getRenderBackend().sync(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_READ_BIT_KHR,
-					VK_ACCESS_2_SHADER_WRITE_BIT_KHR);
+				sync.syncColorMipmapDispatch(vkImage, counterBuffer);
 				VK10.vkCmdBindPipeline(command, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, area ? programs.area : programs.spd);
 				heap.bind(command, VK10.VK_PIPELINE_BIND_POINT_COMPUTE);
 				this.bindDescriptors(command, mipResources, base, count, sampler, stack);

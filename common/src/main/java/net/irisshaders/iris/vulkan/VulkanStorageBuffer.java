@@ -28,7 +28,8 @@ public class VulkanStorageBuffer extends VulkanGpuBuffer {
 
 		try (var stack = MemoryStack.stackPush()) {
 			var command = VulkanCommandBridge.commandBuffer();
-			Iris.getRenderBackend().sync(VK_PIPELINE_STAGE_2_CLEAR_BIT_KHR, 0, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
+			var sync = ((VulkanRenderBackend) Iris.getRenderBackend()).synchronization();
+			sync.syncBufferClear(this.vkBuffer());
 			VK10.vkCmdFillBuffer(command, this.vkBuffer(), 0, VK10.VK_WHOLE_SIZE, 0);
 
 			if (content != null && content.length > 0) {
@@ -38,8 +39,7 @@ public class VulkanStorageBuffer extends VulkanGpuBuffer {
 					data.put(content).position(0);
 					try (var staging = device.createBuffer(() -> name + " upload", GpuBuffer.USAGE_COPY_SRC, data)) {
 						var copy = VkBufferCopy.calloc(1, stack).size(data.remaining());
-						Iris.getRenderBackend().sync(VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_READ_BIT_KHR,
-							VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
+						sync.syncBufferTransfer(((VulkanGpuBuffer) staging).vkBuffer(), this.vkBuffer());
 						VK10.vkCmdCopyBuffer(command, ((VulkanGpuBuffer) staging).vkBuffer(), this.vkBuffer(), copy);
 					}
 				} finally {

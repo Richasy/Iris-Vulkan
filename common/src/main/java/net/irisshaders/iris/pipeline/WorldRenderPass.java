@@ -11,6 +11,7 @@ import net.irisshaders.iris.backend.ForwardingRenderPass;
 import net.irisshaders.iris.backend.IrisRenderPass;
 import net.irisshaders.iris.backend.MinecraftRenderPass;
 import net.irisshaders.iris.backend.WorldPassCommands;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.mixinterface.FrontendRenderPipelineAccess;
 import net.irisshaders.iris.targets.ColorAttachmentPlan;
 import net.irisshaders.iris.targets.WorldRenderTargets;
@@ -33,8 +34,10 @@ public class WorldRenderPass extends ForwardingRenderPass {
 	private final RenderArea area;
 	private final Map<String, Object> resources = new HashMap<>();
 	private Map<String, Object> uniforms = Map.of();
+	private boolean uniformsDirty = true;
 	private ColorAttachmentPlan attachmentPlan;
 	private IrisRenderPipeline pipeline;
+	private IrisRenderPipeline lastResourcesPipeline;
 	private ByteBuffer pushConstants;
 	private boolean constantsPushed;
 
@@ -81,10 +84,18 @@ public class WorldRenderPass extends ForwardingRenderPass {
 
 	public void setUniforms(Map<String, Object> uniforms) {
 		this.uniforms = uniforms;
+		this.uniformsDirty = true;
+	}
+
+	public void markUniformsDirty() {
+		this.uniformsDirty = true;
 	}
 
 	@Override
 	public void setPipeline(BackendRenderPipeline pipeline) {
+		if (IrisBench.ENABLED) {
+			IrisBench.inc(IrisBench.C_WORLD_SET_PIPELINE);
+		}
 		if (!(pipeline instanceof IrisRenderPipeline override)) {
 			throw new IllegalStateException("somehow got here without a valid override. that's bad! " + pipeline);
 		}
@@ -114,13 +125,22 @@ public class WorldRenderPass extends ForwardingRenderPass {
 
 	@Override
 	public void pushConstants(ByteBuffer value) {
-		if (this.pushConstants == null || this.pushConstants.capacity() < value.remaining()) {
-			var replacement = MemoryUtil.memAlloc(value.remaining());
+		int len = value.remaining();
+		if (this.pushConstants == null || this.pushConstants.capacity() < len) {
+			var replacement = MemoryUtil.memAlloc(len);
 			MemoryUtil.memFree(this.pushConstants);
 			this.pushConstants = replacement;
 		}
 
-		this.pushConstants.clear().order(value.order()).put(value.duplicate()).flip();
+		this.pushConstants.clear().order(value.order());
+		if (value.isDirect()) {
+			MemoryUtil.memCopy(MemoryUtil.memAddress(value), MemoryUtil.memAddress(this.pushConstants), len);
+			this.pushConstants.limit(len);
+		} else {
+			int pos = value.position();
+			this.pushConstants.put(value).flip();
+			value.position(pos);
+		}
 		this.constantsPushed = true;
 	}
 
@@ -135,25 +155,36 @@ public class WorldRenderPass extends ForwardingRenderPass {
 
 	@Override
 	protected void beforeDraw() {
+		long benchStart = IrisBench.isRecording() ? System.nanoTime() : 0L;
+		if (IrisBench.ENABLED) {
+			IrisBench.inc(IrisBench.C_WORLD_DRAWS);
+		}
 		if (this.pipeline == null || this.pipeline.isClosed()) {
 			throw new IllegalStateException("somehow got here without a valid override. that's bad!");
 		}
 
-		this.resources.clear();
+		if (this.uniformsDirty || this.lastResourcesPipeline != this.pipeline) {
+			this.resources.clear();
+			var pipelineUniforms = this.pipeline.uniforms();
+			boolean hasTexels = this.pipeline.hasTexelBuffers();
 
-		for (var entry : this.uniforms.entrySet()) {
-			var uniform = this.pipeline.uniforms().get(entry.getKey());
-			var value = entry.getValue();
+			for (var entry : this.uniforms.entrySet()) {
+				String key = entry.getKey();
+				var uniform = pipelineUniforms.get(key);
+				var value = entry.getValue();
 
-			if (value instanceof TextureViewAndSampler && (uniform == null || uniform.type() != UniformType.COMBINED_IMAGE_SAMPLER)) {
-				continue;
+				if (value instanceof TextureViewAndSampler && (uniform == null || uniform.type() != UniformType.COMBINED_IMAGE_SAMPLER)) {
+					continue;
+				}
+
+				if (hasTexels && uniform != null && uniform.type() == UniformType.TEXEL_BUFFER && value instanceof GpuBufferSlice slice) {
+					value = this.commands.getTexelBufferView(slice, uniform.gpuFormat());
+				}
+
+				this.resources.put(key, value);
 			}
-
-			if (uniform != null && uniform.type() == UniformType.TEXEL_BUFFER && value instanceof GpuBufferSlice slice) {
-				value = this.commands.getTexelBufferView(slice, uniform.gpuFormat());
-			}
-
-			this.resources.put(entry.getKey(), value);
+			this.uniformsDirty = false;
+			this.lastResourcesPipeline = this.pipeline;
 		}
 
 		var level = Minecraft.getInstance().level;
@@ -161,5 +192,8 @@ public class WorldRenderPass extends ForwardingRenderPass {
 			.apply(this.renderPass, this.pipeline, this.phase, this.depth == null ? null : this.depth.texture().getFormat(), this.resources,
 				this.constantsPushed ? this.pushConstants : null, level == null ? 0 : level.getGameTime(),
 				SystemTimeUniforms.COUNTER.getAsInt());
+		if (benchStart != 0L) {
+			IrisBench.addTime(IrisBench.T_WORLD_BEFORE_DRAW, System.nanoTime() - benchStart);
+		}
 	}
 }

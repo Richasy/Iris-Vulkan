@@ -9,6 +9,7 @@ import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.objects.Object2LongAVLTreeMap;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import net.irisshaders.iris.Iris;
+import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.backend.PipelineState;
 import net.irisshaders.iris.gl.blending.BlendMode;
 import net.irisshaders.iris.gl.blending.BlendModeFunction;
@@ -320,11 +321,24 @@ public class VulkanGraphicsPipeline implements AutoCloseable {
 
 	public void pushConstants(VkCommandBuffer command, ByteBuffer data) {
 		VK10.vkCmdPushConstants(command, this.pipelineLayout, VK10.VK_SHADER_STAGE_ALL_GRAPHICS, VulkanPushConstants.NATIVE_OFFSET, data);
+		if (IrisBench.ENABLED) {
+			IrisBench.inc(IrisBench.C_VK_PUSH_CONSTANTS);
+		}
 	}
 
 	public void pushUniforms(VkCommandBuffer command, ByteBuffer data) {
+		this.pushUniforms(command, data, null);
+	}
+
+	public void pushUniforms(VkCommandBuffer command, ByteBuffer data, VulkanBindingState state) {
 		if (data.hasRemaining()) {
+			if (state != null && !state.pushUniformsChanged(this.pipelineLayout, data)) {
+				return;
+			}
 			VK10.vkCmdPushConstants(command, this.pipelineLayout, VK10.VK_SHADER_STAGE_ALL_GRAPHICS, 0, data);
+			if (IrisBench.ENABLED) {
+				IrisBench.inc(IrisBench.C_VK_PUSH_UNIFORMS);
+			}
 		}
 	}
 
@@ -335,11 +349,19 @@ public class VulkanGraphicsPipeline implements AutoCloseable {
 	public void bind(VkCommandBuffer commandBuffer, VulkanBindingState state) {
 		if (state == null || state.pipeline(this.pipeline)) {
 			VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, this.pipeline);
+			if (IrisBench.ENABLED) {
+				IrisBench.inc(IrisBench.C_VK_BIND_PIPELINE);
+			}
 		}
 
 		if (this.zeroVertexBuffer != 0) {
-			try (var stack = MemoryStack.stackPush()) {
-				VK10.vkCmdBindVertexBuffers(commandBuffer, this.zeroVertexBinding, stack.longs(this.zeroVertexBuffer), stack.longs(0));
+			if (state == null || state.zeroVertexBufferChanged(this.zeroVertexBinding, this.zeroVertexBuffer)) {
+				try (var stack = MemoryStack.stackPush()) {
+					VK10.vkCmdBindVertexBuffers(commandBuffer, this.zeroVertexBinding, stack.longs(this.zeroVertexBuffer), stack.longs(0));
+					if (IrisBench.ENABLED) {
+						IrisBench.inc(IrisBench.C_VK_BIND_ZERO_VB);
+					}
+				}
 			}
 		}
 	}

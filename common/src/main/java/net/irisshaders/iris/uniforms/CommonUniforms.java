@@ -59,17 +59,28 @@ public class CommonUniforms {
 	public static void writeDrawUniforms(DrawUniforms uniforms) {
 		// Frame values come from FrameUniforms; only draw state is written here.
 		var texture = TextureTracker.INSTANCE.getBoundTexture();
-		var atlasSize = getAtlasSize();
-		var blend = CapturedRenderingState.INSTANCE.getBlendFunction();
+		int atlasW = 0;
+		int atlasH = 0;
+		if (texture != null && TextureTracker.INSTANCE.getTexture(texture) instanceof TextureAtlas atlas) {
+			TextureAtlasAccessor accessor = (TextureAtlasAccessor) atlas;
+			atlasW = accessor.callGetWidth();
+			atlasH = accessor.callGetHeight();
+		}
+		var blend = CapturedRenderingState.INSTANCE.getBlendMode();
+		int bx = blend == null ? 0 : blend.srcRgb();
+		int by = blend == null ? 0 : blend.dstRgb();
+		int bz = blend == null ? 0 : blend.srcAlpha();
+		int bw = blend == null ? 0 : blend.dstAlpha();
 		float alphaTest = CapturedRenderingState.INSTANCE.getCurrentAlphaTest();
-		uniforms.set2i("atlasSize", atlasSize.x, atlasSize.y);
-		uniforms.set1i("entityId", CapturedRenderingState.INSTANCE.getCurrentRenderedEntity());
-		uniforms.set1f("iris_currentAlphaTest", alphaTest);
-		uniforms.set1f("alphaTestRef", alphaTest);
-		uniforms.set1i("renderStage", GbufferPrograms.getCurrentPhase().ordinal());
-		uniforms.set1i("gtextureId", TextureTracker.INSTANCE.identity(texture));
-		uniforms.set2i("gtextureSize", texture == null ? 0 : texture.getWidth(0), texture == null ? 0 : texture.getHeight(0));
-		uniforms.set4i("blendFunc", blend.x, blend.y, blend.z, blend.w);
+		uniforms.writeCommonDrawUniforms(
+			atlasW, atlasH,
+			CapturedRenderingState.INSTANCE.getCurrentRenderedEntity(),
+			alphaTest,
+			GbufferPrograms.getCurrentPhase().ordinal(),
+			TextureTracker.INSTANCE.identity(texture),
+			texture == null ? 0 : texture.getWidth(0),
+			texture == null ? 0 : texture.getHeight(0),
+			bx, by, bz, bw);
 	}
 
 	private static Vector2i getAtlasSize() {

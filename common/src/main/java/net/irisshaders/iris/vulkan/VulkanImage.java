@@ -109,6 +109,10 @@ public class VulkanImage implements IrisImage {
 		return this.view;
 	}
 
+	public long getImage() {
+		return this.image;
+	}
+
 	@Override
 	public int getWidth() {
 		return this.width;
@@ -130,8 +134,8 @@ public class VulkanImage implements IrisImage {
 			var staging = this.device.createBuffer(() -> "Iris image upload",
 				GpuBuffer.USAGE_COPY_SRC, data);
 			var command = VulkanCommandBridge.commandBuffer();
-			Iris.getRenderBackend().sync(VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_READ_BIT_KHR,
-				VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
+			((VulkanRenderBackend) Iris.getRenderBackend()).synchronization()
+				.syncBufferToImage(((VulkanGpuBuffer) staging).vkBuffer(), this.image);
 
 			var region = VkBufferImageCopy.calloc(1, stack);
 			region.imageSubresource().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).layerCount(1);
@@ -146,7 +150,7 @@ public class VulkanImage implements IrisImage {
 		var command = VulkanCommandBridge.commandBuffer();
 
 		try (var stack = MemoryStack.stackPush()) {
-			Iris.getRenderBackend().sync(VK_PIPELINE_STAGE_2_CLEAR_BIT_KHR, 0, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
+			((VulkanRenderBackend) Iris.getRenderBackend()).synchronization().syncImageClear(this.image);
 
 			var range = VkImageSubresourceRange.calloc(1, stack).aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1);
 			VK10.vkCmdClearColorImage(command, this.image, VK10.VK_IMAGE_LAYOUT_GENERAL, VkClearColorValue.calloc(stack), range);
@@ -162,6 +166,9 @@ public class VulkanImage implements IrisImage {
 
 		if (oldImage == 0) {
 			return;
+		}
+		if (Iris.getRenderBackend() instanceof VulkanRenderBackend backend) {
+			backend.synchronization().forgetImage(oldImage);
 		}
 
 		this.device.createCommandEncoder().queueForDestroy(() -> {
