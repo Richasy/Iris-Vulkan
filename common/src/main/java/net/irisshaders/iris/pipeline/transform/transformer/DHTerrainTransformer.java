@@ -13,6 +13,7 @@ import io.github.douira.glsl_transformer.ast.transform.ASTInjectionPoint;
 import io.github.douira.glsl_transformer.ast.transform.ASTParser;
 import io.github.douira.glsl_transformer.util.Type;
 import net.irisshaders.iris.gl.shader.ShaderType;
+import net.irisshaders.iris.pipeline.transform.Patch;
 import net.irisshaders.iris.pipeline.transform.PatchShaderType;
 import net.irisshaders.iris.pipeline.transform.parameter.Parameters;
 
@@ -95,22 +96,34 @@ public class DHTerrainTransformer {
 		root.rename("gl_ProjectionMatrixInverse", "iris_ProjectionMatrixInverse");
 
 		if (parameters.type.glShaderType == ShaderType.VERTEX) {
+			boolean seemore = parameters.patch == Patch.DH_TERRAIN_SEEMORE_OPAQUE
+				|| parameters.patch == Patch.DH_TERRAIN_SEEMORE_TRANSLUCENT;
 			// TODO: Vaporwave-Shaderpack expects that vertex positions will be aligned to
 			// chunks.
 			if (root.identifierIndex.has("ftransform")) {
 				tree.parseAndInjectNodes(t, ASTInjectionPoint.BEFORE_FUNCTIONS,
 					"vec4 ftransform() { return gl_ModelViewProjectionMatrix * gl_Vertex; }");
 			}
-			tree.parseAndInjectNodes(t, ASTInjectionPoint.BEFORE_DECLARATIONS, "uniform mat4 iris_ProjectionMatrix;",
-				"uniform mat4 iris_ModelViewMatrix;",
-				// _draw_translation replaced with Chunks[_draw_id].offset.xyz
-				"vec4 getVertexPosition() { return vec4(modelOffset + _vert_position, 1.0); }");
+			if (seemore) {
+				tree.parseAndInjectNodes(t, ASTInjectionPoint.BEFORE_DECLARATIONS, "uniform mat4 iris_ProjectionMatrix;",
+					"uniform mat4 iris_ModelViewMatrix;",
+					"vec4 getVertexPosition() { return vec4(_vert_position, 1.0); }");
+			} else {
+				tree.parseAndInjectNodes(t, ASTInjectionPoint.BEFORE_DECLARATIONS, "uniform mat4 iris_ProjectionMatrix;",
+					"uniform mat4 iris_ModelViewMatrix;",
+					// _draw_translation replaced with Chunks[_draw_id].offset.xyz
+					"vec4 getVertexPosition() { return vec4(modelOffset + _vert_position, 1.0); }");
+			}
 			root.replaceReferenceExpressions(t, "gl_Vertex", "getVertexPosition()");
 
 			// inject here so that _vert_position is available to the above. (injections
 			// inject in reverse order if performed piece-wise but in correct order if
 			// performed as an array of injections)
-			injectVertInit(t, tree, root, parameters);
+			if (seemore) {
+				injectSeeMoreVertInit(t, tree, parameters.patch == Patch.DH_TERRAIN_SEEMORE_TRANSLUCENT);
+			} else {
+				injectVertInit(t, tree, root, parameters);
+			}
 		} else {
 			tree.parseAndInjectNodes(t, ASTInjectionPoint.BEFORE_DECLARATIONS, "uniform mat4 iris_ModelViewMatrix;",
 				"uniform mat4 iris_ProjectionMatrix;");
@@ -133,6 +146,64 @@ public class DHTerrainTransformer {
 		addIfNotExists(root, t, tree, "irisExtra", Type.U32VEC4, StorageQualifier.StorageType.IN);
 		addIfNotExists(root, t, tree, "irisOffsetData", Type.U32VEC4, StorageQualifier.StorageType.IN);
 		addIfNotExists(root, t, tree, "irisUvNormal", Type.U32VEC4, StorageQualifier.StorageType.IN);
+		tree.prependMainFunctionBody(t, "_vert_init();");
+	}
+
+	public static void injectSeeMoreVertInit(ASTParser t, TranslationUnit tree, boolean translucent) {
+		int metaBinding = translucent ? 6 : 4;
+		tree.parseAndInjectNodes(t, ASTInjectionPoint.BEFORE_FUNCTIONS,
+			"struct seemore_GpuSectionHeader { ivec4 originAndLod; uvec4 aabbAndBase; uvec4 opaqueCounts0; uvec4 opaqueCounts1; };",
+			"struct seemore_GpuDrawMeta { uint sectionIndex; uint quadOffset; uint faceDirAndFlags; uint lodScale; };",
+			"layout(std430, set = 2, binding = 0) readonly buffer seemore_QuadArenaSSBO { uvec2 seemore_quads[]; };",
+			"layout(std430, set = 2, binding = 1) readonly buffer seemore_SectionTableSSBO { seemore_GpuSectionHeader seemore_sections[]; };",
+			"layout(std430, set = 2, binding = 2) readonly buffer seemore_MaterialPaletteSSBO { uvec4 seemore_materials[]; };",
+			"layout(std430, set = 2, binding = " + metaBinding + ") readonly buffer seemore_ActiveMetaSSBO { seemore_GpuDrawMeta seemore_drawMetas[]; };",
+			"layout(std140, set = 2, binding = 8) uniform seemore_FrameUniformUBO { mat4 seemore_viewProjInfReverseZ; mat4 seemore_prevViewProjInfReverseZ; vec4 seemore_frustumPlanes[6]; ivec4 seemore_camOriginAndCount; vec4 seemore_camFracAndNear; ivec4 seemore_prevCamOriginAndFlags; vec4 seemore_prevCamFracAndHiz; vec4 seemore_hizSizeAndVanilla; vec4 seemore_vanillaRangeAndLodDist; vec4 seemore_fogColor; vec4 seemore_fogParams; vec4 seemore_lightingAndSplit; vec4 seemore_vanillaCenterRelCam; vec4 seemore_sunDirAndParams; };",
+			"vec3 _vert_position;",
+			"vec2 _vert_tex_light_coord;",
+			"int dhMaterialId;",
+			"vec4 _vert_color;",
+			"vec3 _vert_normal;",
+			"const vec3 seemore_normals[6] = vec3[](vec3(0.0,1.0,0.0),vec3(0.0,-1.0,0.0),vec3(0.0,0.0,1.0),vec3(0.0,0.0,-1.0),vec3(1.0,0.0,0.0),vec3(-1.0,0.0,0.0));",
+			"const uint seemore_dhFaceDirs[6] = uint[](1u, 0u, 3u, 2u, 5u, 4u);",
+			"void _vert_init() {"
+				+ " seemore_GpuDrawMeta meta = seemore_drawMetas[gl_BaseInstanceARB];"
+				+ " seemore_GpuSectionHeader sec = seemore_sections[meta.sectionIndex];"
+				+ " uint quadIdx = meta.quadOffset + (uint(gl_VertexID) >> 2u);"
+				+ " uint corner = uint(gl_VertexID) & 3u;"
+				+ " uvec2 packed = seemore_quads[quadIdx];"
+				+ " uint lx = packed.x & 31u;"
+				+ " uint ly = (packed.x >> 5u) & 31u;"
+				+ " uint lz = (packed.x >> 10u) & 31u;"
+				+ " float w = float(((packed.x >> 15u) & 31u) + 1u);"
+				+ " float h = float(((packed.x >> 20u) & 31u) + 1u);"
+				+ " uint faceDir = (packed.x >> 25u) & 7u;"
+				+ " uint skyNibble = (packed.x >> 28u) & 15u;"
+				+ " uint blkNibble = packed.y & 15u;"
+				+ " uint matId = (packed.y >> 4u) & 0xFFFFFu;"
+				+ " float cu = float(corner & 1u);"
+				+ " float cv = float((corner >> 1u) & 1u);"
+				+ " vec3 localPos = vec3(float(lx), float(ly), float(lz));"
+				+ " if (faceDir == 0u) { localPos += vec3(cv * w, 1.0, cu * h); }"
+				+ " else if (faceDir == 1u) { localPos += vec3(cu * w, 0.0, cv * h); }"
+				+ " else if (faceDir == 2u) { localPos += vec3(cu * w, cv * h, 1.0); }"
+				+ " else if (faceDir == 3u) { localPos += vec3(cv * w, cu * h, 0.0); }"
+				+ " else if (faceDir == 4u) { localPos += vec3(1.0, cu * h, cv * w); }"
+				+ " else { localPos += vec3(0.0, cv * h, cu * w); }"
+				+ " float scale = float(meta.lodScale);"
+				+ " vec3 relOrigin = vec3(sec.originAndLod.xyz - seemore_camOriginAndCount.xyz) - seemore_camFracAndNear.xyz;"
+				+ " _vert_position = relOrigin + localPos * scale;"
+				+ " _vert_normal = seemore_normals[min(faceDir, 5u)];"
+				+ " uvec4 mat = seemore_materials[matId];"
+				+ " uint packedColor = (faceDir == 0u) ? mat.x : ((faceDir == 1u) ? mat.z : mat.y);"
+				+ " _vert_color = vec4(float(packedColor & 255u), float((packedColor >> 8u) & 255u), float((packedColor >> 16u) & 255u), float((packedColor >> 24u) & 255u)) * (1.0 / 255.0);"
+				+ " dhMaterialId = int((mat.w >> 8u) & 15u);"
+				+ " _vert_tex_light_coord = vec2((float(blkNibble) + 0.5) * (1.0 / 16.0), (float(skyNibble) + 0.5) * (1.0 / 16.0));"
+				+ " iris_vBlockPos = vec3(sec.originAndLod.xyz) + localPos * scale;"
+				+ " iris_TexId = uvec2(0u, seemore_dhFaceDirs[min(faceDir, 5u)]);"
+				+ " iris_ModelUv = vec2(0.0);"
+				+ " iris_UsesModelUv = 0u;"
+				+ " }");
 		tree.prependMainFunctionBody(t, "_vert_init();");
 	}
 

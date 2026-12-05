@@ -75,9 +75,13 @@ public class StandardMacros {
 		define(standardDefines, "IRIS_TAG_SUPPORT", "2");
 
 
-		if (IrisPlatformHelpers.getInstance().isModLoaded("distanthorizons") && DHCompat.hasRenderingEnabled()) {
+		boolean hasDh = IrisPlatformHelpers.getInstance().isModLoaded("distanthorizons");
+		boolean hasExternalLod = !hasDh && net.irisshaders.iris.compat.dh.IrisExternalLodApi.isProviderEnabled();
+		if ((hasDh || hasExternalLod) && DHCompat.hasRenderingEnabled()) {
 			define(standardDefines, "DISTANT_HORIZONS");
-			define(standardDefines, "DISTANT_HORIZONS_TEXTURES");
+			if (hasDh) {
+				define(standardDefines, "DISTANT_HORIZONS_TEXTURES");
+			}
 		}
 
 		if (IrisPlatformHelpers.getInstance().isModLoaded("continuity")) {

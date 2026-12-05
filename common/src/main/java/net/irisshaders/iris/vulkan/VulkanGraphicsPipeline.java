@@ -79,27 +79,34 @@ public class VulkanGraphicsPipeline implements AutoCloseable {
 	public VulkanGraphicsPipeline(VkDevice device, VulkanSamplerHeap heap, ByteBuffer vertexSpirv, ByteBuffer fragmentSpirv,
 		int depthFormat, long drawLayout) {
 		this(device, heap, Map.of(PatchShaderType.VERTEX, vertexSpirv, PatchShaderType.FRAGMENT, fragmentSpirv), new int[0], 0,
-			List.of(), List.of(), null, null, depthFormat, null, drawLayout, false);
+			List.of(), List.of(), null, null, depthFormat, null, drawLayout, 0L, false);
 	}
 
 	public VulkanGraphicsPipeline(VkDevice device, VulkanSamplerHeap heap,
 		Map<PatchShaderType, ByteBuffer> stages, int[] outputFormats, int vertexStride, List<Attribute> attributes, List<BlendMode> blends,
 		BitSet writtenAttachments, WorldState world, long drawLayout, boolean minecraftPass) {
 		this(device, heap, stages, outputFormats, vertexStride, attributes, blends, writtenAttachments, world,
-			VK10.VK_FORMAT_UNDEFINED, null, drawLayout, minecraftPass);
+			VK10.VK_FORMAT_UNDEFINED, null, drawLayout, 0L, minecraftPass);
+	}
+
+	public VulkanGraphicsPipeline(VkDevice device, VulkanSamplerHeap heap,
+		Map<PatchShaderType, ByteBuffer> stages, int[] outputFormats, int vertexStride, List<Attribute> attributes, List<BlendMode> blends,
+		BitSet writtenAttachments, WorldState world, long drawLayout, long extraSet2Layout, boolean minecraftPass) {
+		this(device, heap, stages, outputFormats, vertexStride, attributes, blends, writtenAttachments, world,
+			VK10.VK_FORMAT_UNDEFINED, null, drawLayout, extraSet2Layout, minecraftPass);
 	}
 
 	public VulkanGraphicsPipeline(VkDevice device, VulkanSamplerHeap heap, ShaderLibrary library,
 		int[] outputFormats, int vertexStride, List<Attribute> attributes, List<BlendMode> blends, BitSet writtenAttachments,
 		WorldState world, long drawLayout, boolean minecraftPass) {
 		this(device, heap, Map.of(), outputFormats, vertexStride, attributes, blends, writtenAttachments, world,
-			VK10.VK_FORMAT_UNDEFINED, library, drawLayout, minecraftPass);
+			VK10.VK_FORMAT_UNDEFINED, library, drawLayout, 0L, minecraftPass);
 	}
 
 	private VulkanGraphicsPipeline(VkDevice device, VulkanSamplerHeap heap,
 		Map<PatchShaderType, ByteBuffer> stages, int[] outputFormats, int vertexStride, List<Attribute> attributes, List<BlendMode> blends,
 		BitSet writtenAttachments, WorldState world, int depthFormat, ShaderLibrary library,
-		long drawLayout, boolean minecraftPass) {
+		long drawLayout, long extraSet2Layout, boolean minecraftPass) {
 		boolean tessellation = library == null ? stages.containsKey(PatchShaderType.TESS_CONTROL) : library.tessellation;
 
 		this.device = device;
@@ -117,7 +124,7 @@ public class VulkanGraphicsPipeline implements AutoCloseable {
 			} else {
 				check(VK10.vkCreatePipelineLayout(device, VkPipelineLayoutCreateInfo.calloc(stack).sType$Default().pPushConstantRanges(
 					VkPushConstantRange.calloc(1, stack).stageFlags(VK10.VK_SHADER_STAGE_ALL_GRAPHICS).offset(0).size(VulkanPushConstants.MAX_SIZE)).pSetLayouts(
-					heap.pipelineSetLayouts(stack, drawLayout)), null, handle), "create fullscreen pipeline layout");
+					heap.pipelineSetLayouts(stack, drawLayout, extraSet2Layout)), null, handle), "create fullscreen pipeline layout");
 				this.pipelineLayout = handle.get(0);
 			}
 

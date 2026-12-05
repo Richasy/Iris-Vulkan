@@ -30,6 +30,7 @@ public class VulkanGraphicsShader implements GraphicsShader {
 	private final VulkanShaderBindings bindings;
 	private final VulkanPackResources pack;
 	private final VulkanShaderCache cache;
+	private final long extraSet2Layout;
 	private final List<CompletableFuture<VulkanGraphicsPipeline>> pipelines = new ArrayList<>();
 	private final List<CompletableFuture<VulkanGraphicsPipeline.ShaderLibrary>> fragmentCompilations = new ArrayList<>();
 	private CompletableFuture<Map<PatchShaderType, ByteBuffer>> spirv;
@@ -38,6 +39,11 @@ public class VulkanGraphicsShader implements GraphicsShader {
 
 	public VulkanGraphicsShader(VulkanShaderCache cache, String name, PatchedShader shader, ProgramSamplers resources,
 		DrawUniforms uniforms) {
+		this(cache, name, shader, resources, uniforms, 0L);
+	}
+
+	public VulkanGraphicsShader(VulkanShaderCache cache, String name, PatchedShader shader, ProgramSamplers resources,
+		DrawUniforms uniforms, long extraSet2Layout) {
 		if (shader.sources().containsKey(PatchShaderType.GEOMETRY) && !VulkanShaderFeatures.isSupported(VulkanShaderFeatures.GEOMETRY)) {
 			throw new IllegalArgumentException("geometry shaders are not supported by this GPU??? " + name);
 		}
@@ -52,9 +58,10 @@ public class VulkanGraphicsShader implements GraphicsShader {
 		this.bindings = new VulkanShaderBindings(resources, shader);
 		this.pack = (VulkanPackResources) resources.getPackSamplers().getResources();
 		this.shader = shader;
+		this.extraSet2Layout = extraSet2Layout;
 
 		try {
-			if (VulkanPipelineLibraries.isSupported(VulkanCommandBridge.getDevice())) {
+			if (extraSet2Layout == 0L && VulkanPipelineLibraries.isSupported(VulkanCommandBridge.getDevice())) {
 				this.library = cache.acquireLibrary(name, shader.sources(), this.pack.getSamplerHeap(), this.bindings.drawLayout());
 			} else {
 				this.spirv = cache.submit(() -> {
@@ -117,7 +124,7 @@ public class VulkanGraphicsShader implements GraphicsShader {
 		}
 		var pipeline = library == null ? this.cache.compilePipeline(this.spirv,
 			spirv -> new VulkanGraphicsPipeline(device, heap, spirv, formats, state.vertexStride(), attributes,
-				state.blendModes(), this.shader.writtenAttachments(), world, this.bindings.drawLayout(), minecraftPass), background) : this.cache.compilePipeline(library,
+				state.blendModes(), this.shader.writtenAttachments(), world, this.bindings.drawLayout(), this.extraSet2Layout, minecraftPass), background) : this.cache.compilePipeline(library,
 			compiled -> new VulkanGraphicsPipeline(device, heap, compiled, formats, state.vertexStride(), attributes,
 				state.blendModes(), this.shader.writtenAttachments(), world, this.bindings.drawLayout(), minecraftPass), background);
 		this.pipelines.add(pipeline);
@@ -201,6 +208,10 @@ public class VulkanGraphicsShader implements GraphicsShader {
 
 		public boolean hasBlending() {
 			return this.anyBlend;
+		}
+
+		public long pipelineLayout() {
+			return this.getPipeline().layout();
 		}
 
 		private VulkanGraphicsPipeline getPipeline() {

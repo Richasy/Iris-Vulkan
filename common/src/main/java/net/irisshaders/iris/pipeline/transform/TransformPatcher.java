@@ -206,6 +206,8 @@ public class TransformPatcher {
 									VanillaTransformer.transform(created, tree, root, (VanillaParameters) parameters);
 									break;
 								case DH_TERRAIN:
+								case DH_TERRAIN_SEEMORE_OPAQUE:
+								case DH_TERRAIN_SEEMORE_TRANSLUCENT:
 									DHTerrainTransformer.transform(created, tree, root, parameters);
 									break;
 								case DH_GENERIC:
@@ -224,7 +226,9 @@ public class TransformPatcher {
 				});
 			}
 
-			if (parameters.patch == Patch.DH_TERRAIN) {
+			if (parameters.patch == Patch.DH_TERRAIN
+				|| parameters.patch == Patch.DH_TERRAIN_SEEMORE_OPAQUE
+				|| parameters.patch == Patch.DH_TERRAIN_SEEMORE_TRANSLUCENT) {
 				DHTerrainTransformer.transformGrouped(created, trees);
 			}
 			GlintTransformer.transformGrouped(created, trees, parameters);
@@ -415,6 +419,14 @@ public class TransformPatcher {
 		Set<String> textureOverrides) {
 		return transform(name, vertex, geometry, tessControl, tessEval, fragment,
 			new DHParameters(Patch.DH_TERRAIN, textureMap, textureOverrides));
+	}
+
+	public static Map<PatchShaderType, String> patchSeeMoreTerrain(String name, String vertex, String tessControl, String tessEval,
+		String geometry, String fragment, boolean translucent, Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
+		Set<String> textureOverrides) {
+		return transform(name, vertex, geometry, tessControl, tessEval, fragment,
+			new DHParameters(translucent ? Patch.DH_TERRAIN_SEEMORE_TRANSLUCENT : Patch.DH_TERRAIN_SEEMORE_OPAQUE,
+				textureMap, textureOverrides));
 	}
 
 	public static Map<PatchShaderType, String> patchDHGeneric(String name, String vertex, String tessControl, String tessEval,

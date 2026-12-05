@@ -56,7 +56,7 @@ import java.util.zip.CRC32;
  * and asynchronous atomic writes so cold cache misses incur no main-thread disk I/O latency.
  */
 public final class TransformDiskCache {
-	private static final String CACHE_VERSION = "v1-glsl-transform-2";
+	private static final String CACHE_VERSION = "v1-glsl-transform-3";
 	private static final int MAGIC = 0x49524743; // 'IRGC'
 	private static final int FORMAT_VERSION = 1;
 	private static final int MAX_ENTRY_BYTES = 16 * 1024 * 1024;

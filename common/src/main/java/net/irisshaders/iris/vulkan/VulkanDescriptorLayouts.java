@@ -39,6 +39,7 @@ public class VulkanDescriptorLayouts implements AutoCloseable {
 	private final VulkanHeapLayout layout;
 	private final int maxPushDescriptors;
 	private long setLayout;
+	private long emptySetLayout;
 	private long graphicsLayout;
 	private long computeLayout;
 	private final Object2LongMap<List<VulkanShaderBindings.LayoutBinding>> drawLayouts = new Object2LongOpenHashMap<>();
@@ -60,6 +61,9 @@ public class VulkanDescriptorLayouts implements AutoCloseable {
 			check(VK10.vkCreateDescriptorSetLayout(this.device, VulkanSamplerHeap.layoutInfo(this.layout, stack), null, handle),
 				"create global heap layout");
 			this.setLayout = handle.get(0);
+			check(VK10.vkCreateDescriptorSetLayout(this.device, VkDescriptorSetLayoutCreateInfo.calloc(stack).sType$Default(),
+				null, handle), "create empty placeholder descriptor set layout");
+			this.emptySetLayout = handle.get(0);
 			this.graphicsLayout = this.createPipelineLayout(VK10.VK_SHADER_STAGE_ALL_GRAPHICS, stack);
 			this.computeLayout = this.createPipelineLayout(VK10.VK_SHADER_STAGE_COMPUTE_BIT, stack);
 		} catch (RuntimeException | Error failure) {
@@ -95,6 +99,13 @@ public class VulkanDescriptorLayouts implements AutoCloseable {
 
 	public LongBuffer pipelineSetLayouts(MemoryStack stack, long draw) {
 		return draw == 0 ? stack.longs(this.setLayout) : stack.longs(this.setLayout, draw);
+	}
+
+	public LongBuffer pipelineSetLayouts(MemoryStack stack, long draw, long extraSet2) {
+		if (extraSet2 == 0L) {
+			return this.pipelineSetLayouts(stack, draw);
+		}
+		return stack.longs(this.setLayout, draw == 0L ? this.emptySetLayout : draw, extraSet2);
 	}
 
 	public synchronized long drawLayout(List<ShaderResourceLayout.Descriptor> descriptors) {
@@ -214,6 +225,10 @@ public class VulkanDescriptorLayouts implements AutoCloseable {
 		if (this.setLayout != 0L) {
 			VK10.vkDestroyDescriptorSetLayout(this.device, this.setLayout, null);
 			this.setLayout = 0L;
+		}
+		if (this.emptySetLayout != 0L) {
+			VK10.vkDestroyDescriptorSetLayout(this.device, this.emptySetLayout, null);
+			this.emptySetLayout = 0L;
 		}
 		this.drawLayouts.values().forEach(layout -> VK10.vkDestroyDescriptorSetLayout(this.device, layout, null));
 		this.drawLayouts.clear();
