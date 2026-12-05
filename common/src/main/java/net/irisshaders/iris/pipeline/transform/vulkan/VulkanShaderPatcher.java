@@ -37,6 +37,7 @@ import net.irisshaders.iris.pipeline.transform.Glsl;
 import net.irisshaders.iris.pipeline.transform.PatchShaderType;
 import net.irisshaders.iris.pipeline.transform.PatchedShader;
 import net.irisshaders.iris.pipeline.transform.ShaderResourceLayout;
+import net.irisshaders.iris.pipeline.transform.TransformDiskCache;
 import net.irisshaders.iris.pipeline.transform.UniformPlan;
 import net.irisshaders.iris.pipeline.transform.transformer.CompatibilityTransformer;
 import net.irisshaders.iris.pipeline.transform.transformer.LayoutTransformer;
@@ -58,10 +59,22 @@ import java.util.stream.Stream;
 
 public class VulkanShaderPatcher {
 	private static final Map<Map<PatchShaderType, String>, PatchedShader> discoveryCache = new LRUCache<>(256);
-	private static final SingleASTTransformer<JobParameters> parser = new SingleASTTransformer<>();
+	private static volatile SingleASTTransformer<JobParameters> parser;
 
-	static {
-		parser.setParsingCacheStrategy(ASTParser.ParsingCacheStrategy.TWO_TIER);
+	private static SingleASTTransformer<JobParameters> getParser() {
+		var instance = parser;
+		if (instance != null) {
+			return instance;
+		}
+		synchronized (VulkanShaderPatcher.class) {
+			if (parser != null) {
+				return parser;
+			}
+			var created = new SingleASTTransformer<JobParameters>();
+			created.setParsingCacheStrategy(ASTParser.ParsingCacheStrategy.TWO_TIER);
+			parser = created;
+			return created;
+		}
 	}
 
 	public static PatchedShader patch(Map<PatchShaderType, String> sources, SamplerBindingPlan samplers) {
@@ -75,7 +88,21 @@ public class VulkanShaderPatcher {
 				key.put(stage, source);
 			}
 		});
-		return discoveryCache.computeIfAbsent(Map.copyOf(key), unused -> patch(sources, null, null, name -> true, null, true, Int2IntMaps.EMPTY_MAP));
+		var immutableKey = Map.copyOf(key);
+		var cached = discoveryCache.get(immutableKey);
+		if (cached != null) {
+			return cached;
+		}
+		var diskHash = TransformDiskCache.hashDiscover(immutableKey);
+		var fromDisk = TransformDiskCache.loadPatchedShader("disc", diskHash, null);
+		if (fromDisk != null) {
+			discoveryCache.put(immutableKey, fromDisk);
+			return fromDisk;
+		}
+		var result = patch(sources, null, null, name -> true, null, true, Int2IntMaps.EMPTY_MAP);
+		discoveryCache.put(immutableKey, result);
+		TransformDiskCache.savePatchedShader("disc", diskHash, result);
+		return result;
 	}
 
 	public static PatchedShader patch(Map<PatchShaderType, String> sources, SamplerBindingPlan samplers,
@@ -83,6 +110,7 @@ public class VulkanShaderPatcher {
 		boolean vulkan, Int2IntMap buffers) {
 
 		var trees = new EnumMap<PatchShaderType, TranslationUnit>(PatchShaderType.class);
+		var parser = getParser();
 
 		for (var entry : sources.entrySet()) {
 			if (entry.getValue() != null) {

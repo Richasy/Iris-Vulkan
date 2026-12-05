@@ -66,6 +66,13 @@ public class WorldShaderTransformer {
 			return cached;
 		}
 
+		var diskHash = TransformDiskCache.hashAttributes(source, key.formats());
+		var fromDisk = TransformDiskCache.loadAttributes(diskHash);
+		if (fromDisk != null) {
+			attributeCache.put(key, fromDisk);
+			return fromDisk;
+		}
+
 		var tree = new SingleASTTransformer<JobParameters>().parseSeparateTranslationUnit(source);
 		var result = new ArrayList<PipelineState.Attribute>();
 		tree.getRoot().nodeIndex.getStream(TypeAndInitDeclaration.class).forEach(declaration -> {
@@ -111,6 +118,7 @@ public class WorldShaderTransformer {
 
 		var attributes = List.copyOf(result);
 		attributeCache.put(key, attributes);
+		TransformDiskCache.saveAttributes(diskHash, attributes);
 		return attributes;
 	}
 
@@ -145,6 +153,16 @@ public class WorldShaderTransformer {
 			var result = new EnumMap<PatchShaderType, String>(PatchShaderType.class);
 			result.putAll(sources);
 			result.put(PatchShaderType.VERTEX, cached);
+			return result;
+		}
+
+		var diskHash = TransformDiskCache.hashVertexInputs(key.source(), key.formats());
+		var fromDisk = TransformDiskCache.loadString("vin", diskHash);
+		if (fromDisk != null) {
+			vertexCache.put(key, fromDisk);
+			var result = new EnumMap<PatchShaderType, String>(PatchShaderType.class);
+			result.putAll(sources);
+			result.put(PatchShaderType.VERTEX, fromDisk);
 			return result;
 		}
 
@@ -222,6 +240,7 @@ public class WorldShaderTransformer {
 		result.putAll(sources);
 		result.put(PatchShaderType.VERTEX, ASTPrinter.print(PrintType.INDENTED, tree));
 		vertexCache.put(key, result.get(PatchShaderType.VERTEX));
+		TransformDiskCache.saveString("vin", diskHash, result.get(PatchShaderType.VERTEX));
 
 		return result;
 	}
@@ -293,6 +312,14 @@ public class WorldShaderTransformer {
 				return;
 			}
 
+			var diskHash = TransformDiskCache.hashMatrix(source, intensity);
+			var fromDisk = TransformDiskCache.loadString("mat", diskHash);
+			if (fromDisk != null) {
+				matrixCache.put(key, fromDisk);
+				result.put(stage, fromDisk);
+				return;
+			}
+
 			var tree = parser.parseSeparateTranslationUnit(source);
 			var root = tree.getRoot();
 
@@ -346,6 +373,7 @@ public class WorldShaderTransformer {
 
 			result.put(stage, ASTPrinter.print(PrintType.INDENTED, tree));
 			matrixCache.put(key, result.get(stage));
+			TransformDiskCache.saveString("mat", diskHash, result.get(stage));
 		});
 
 		return result;
