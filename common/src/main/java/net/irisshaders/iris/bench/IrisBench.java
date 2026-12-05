@@ -57,12 +57,33 @@ public final class IrisBench {
 	public static final int T_SHADOW_ENTITIES = 17;
 	public static final int T_SHADOW_POST = 18;
 	public static final int T_SHADOW_PREPARE_PASS = 19;
+	public static final int T_SHADOW_ENT_EXTRACT = 20;
+	public static final int T_SHADOW_ENT_SUBMIT = 21;
+	public static final int T_SHADOW_BE_EXTRACT = 22;
+	public static final int T_SHADOW_BE_SUBMIT = 23;
+	public static final int T_SHADOW_FEAT_PREP = 24;
+	public static final int T_SHADOW_FEAT_DRAW = 25;
+	public static final int T_SHADOW_FEAT_SORT = 26;
+	public static final int T_SHADOW_FEAT_MODEL = 27;
+	public static final int T_SHADOW_FEAT_ITEM = 28;
+	public static final int T_SHADOW_FEAT_BLOCK = 29;
+	public static final int T_SHADOW_FEAT_OTHER = 30;
+	public static final int T_SHADOW_FEAT_UPLOAD = 31;
+	public static final int T_MAIN_FEAT_PREP = 32;
+	public static final int T_MAIN_FEAT_SORT = 33;
+	public static final int T_MAIN_FEAT_BUILD = 34;
+	public static final int T_MAIN_FEAT_UPLOAD = 35;
 	private static final String[] TIMER_NAMES = {
 		"begin_level", "shadows", "deferred", "hand_prep", "composite_final", "color_space",
 		"submit", "await_submit", "world_before_draw", "shader_apply", "shader_bindings",
 		"composite_draw", "compute_dispatch", "mipmaps",
 		"shadow_setup", "shadow_prepare_chunks", "shadow_terrain_draw",
-		"shadow_entities", "shadow_post", "shadow_prepare_pass"
+		"shadow_entities", "shadow_post", "shadow_prepare_pass",
+		"shadow_ent_extract", "shadow_ent_submit", "shadow_be_extract",
+		"shadow_be_submit", "shadow_feat_prep", "shadow_feat_draw",
+		"shadow_feat_sort", "shadow_feat_model", "shadow_feat_item",
+		"shadow_feat_block", "shadow_feat_other", "shadow_feat_upload",
+		"main_feat_prep", "main_feat_sort", "main_feat_build", "main_feat_upload"
 	};
 
 	public static final int C_WORLD_DRAWS = 0;
@@ -91,13 +112,29 @@ public final class IrisBench {
 	public static final int C_COMPUTE_DISPATCHES = 23;
 	public static final int C_COLOR_MIPMAPS = 24;
 	public static final int C_DEPTH_MIPMAPS = 25;
+	public static final int C_BARRIER_GLOBAL = 26;
+	public static final int C_BARRIER_COMPOSITE = 27;
+	public static final int C_BARRIER_COMPUTE = 28;
+	public static final int C_BARRIER_TRANSFER = 29;
+	public static final int C_SHADOW_ENTITIES_COUNT = 30;
+	public static final int C_SHADOW_BE_COUNT = 31;
+	public static final int C_SHADOW_FEAT_GROUPS = 32;
+	public static final int C_SHADOW_FEAT_SUBMITS = 33;
+	public static final int C_MAIN_FEAT_GROUPS = 34;
+	public static final int C_MAIN_FEAT_SUBMITS = 35;
+	public static final int C_STAGED_VB_CREATES = 36;
+	public static final int C_STAGED_VB_DRAWS = 37;
 	private static final String[] COUNTER_NAMES = {
 		"world_draws", "world_set_pipeline", "world_set_attachments", "world_create_pass", "adapted_draws",
 		"vk_bind_pipeline", "vk_bind_zero_vb", "vk_bind_set0", "vk_update_set0", "vk_push_descriptors",
 		"vk_push_uniforms", "vk_push_constants", "iris_sync_calls", "iris_barriers_emitted",
 		"rp_memory_barriers", "rp_write_to_buffer", "rp_copy_to_buffer", "rp_write_to_texture",
 		"rp_copy_tex_to_tex", "rp_clears", "rp_create_render_pass", "rp_submit",
-		"composite_draws", "compute_dispatches", "color_mipmaps", "depth_mipmaps"
+		"composite_draws", "compute_dispatches", "color_mipmaps", "depth_mipmaps",
+		"barriers_global", "barriers_composite", "barriers_compute", "barriers_transfer",
+		"shadow_entities_count", "shadow_be_count",
+		"shadow_feat_groups", "shadow_feat_submits", "main_feat_groups", "main_feat_submits",
+		"staged_vb_creates", "staged_vb_draws"
 	};
 
 	private static final long[] frameTimers = new long[TIMER_NAMES.length];
@@ -122,6 +159,12 @@ public final class IrisBench {
 	public static void inc(int counter) {
 		if (ENABLED && activeRecordTag != null) {
 			frameCounters[counter]++;
+		}
+	}
+
+	public static void addCount(int counter, long amount) {
+		if (ENABLED && activeRecordTag != null) {
+			frameCounters[counter] += amount;
 		}
 	}
 

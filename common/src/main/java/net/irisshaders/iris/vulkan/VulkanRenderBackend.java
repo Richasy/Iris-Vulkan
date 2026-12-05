@@ -1,5 +1,6 @@
 package net.irisshaders.iris.vulkan;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.RenderPass.RenderArea;
@@ -8,6 +9,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import com.mojang.renderpearl.backend.vulkan.VulkanConst;
+import com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import net.irisshaders.iris.Iris;
 import net.irisshaders.iris.bench.IrisBench;
@@ -20,6 +22,7 @@ import net.irisshaders.iris.backend.IrisImage;
 import net.irisshaders.iris.backend.PackResources;
 import net.irisshaders.iris.backend.RenderBackend;
 import net.irisshaders.iris.backend.WorldPassCommands;
+import net.irisshaders.iris.gl.framebuffer.ViewportData;
 import net.irisshaders.iris.gl.texture.TextureType;
 import net.irisshaders.iris.mixinterface.VulkanWorldPassAccess;
 import net.irisshaders.iris.pipeline.transform.PatchedShader;
@@ -28,10 +31,15 @@ import net.irisshaders.iris.samplers.ProgramSamplers;
 import net.irisshaders.iris.targets.RenderTarget;
 import net.irisshaders.iris.uniforms.buffer.DrawUniforms;
 import org.joml.Vector4f;
+import org.joml.Vector4fc;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VkFormatProperties;
+import org.lwjgl.vulkan.VkRect2D;
+import org.lwjgl.vulkan.VkViewport;
 
+import java.nio.ByteOrder;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +47,8 @@ import java.util.Map;
 import java.util.Optional;
 
 public class VulkanRenderBackend implements RenderBackend {
+	private static final int COMPOSITE_VERTEX_STRIDE = 56;
+
 	public final VulkanTextureState textures = new VulkanTextureState();
 	private final VulkanSynchronization synchronization = new VulkanSynchronization();
 	private final VulkanColorMipmaps mipmaps = new VulkanColorMipmaps();
@@ -48,6 +58,11 @@ public class VulkanRenderBackend implements RenderBackend {
 	private VulkanShaderCache shaderCache;
 	private VulkanDescriptorLayouts descriptorLayouts;
 	public VulkanSamplerHeap activeHeap;
+	private GpuBuffer compositeQuadVertices;
+	private GpuBuffer compositeQuadIndices;
+	private long compositeQuadVerticesVk;
+	private long compositeQuadIndicesVk;
+	private Vector4fc[] compositeClearScratch = new Vector4fc[16];
 	private volatile boolean closed;
 
 	public VulkanRenderBackend() {
@@ -76,6 +91,81 @@ public class VulkanRenderBackend implements RenderBackend {
 			return new VulkanWorldCommands(descriptor, true);
 		}
 		return new VulkanWorldCommands(descriptor, false);
+	}
+
+	@Override
+	public boolean usesSharedCompositeQuad() {
+		return true;
+	}
+
+	private void ensureCompositeQuad() {
+		if (this.compositeQuadVertices != null) {
+			return;
+		}
+		try (var stack = MemoryStack.stackPush()) {
+			var data = stack.calloc(4 * COMPOSITE_VERTEX_STRIDE).order(ByteOrder.nativeOrder());
+			float[] corners = {0, 0, 1, 0, 1, 1, 0, 1};
+			for (int vertex = 0; vertex < 4; vertex++) {
+				int offset = vertex * COMPOSITE_VERTEX_STRIDE;
+				data.putFloat(offset, corners[vertex * 2]);
+				data.putFloat(offset + 4, corners[vertex * 2 + 1]);
+				data.putFloat(offset + 12, corners[vertex * 2]);
+				data.putFloat(offset + 16, corners[vertex * 2 + 1]);
+			}
+			this.compositeQuadVertices = RenderSystem.getDevice()
+				.createBuffer(() -> "Iris shared composite vertices", GpuBuffer.USAGE_VERTEX, data);
+			this.compositeQuadVerticesVk = ((VulkanGpuBuffer) this.compositeQuadVertices).vkBuffer();
+
+			var indexData = stack.malloc(12).order(ByteOrder.nativeOrder());
+			indexData.asShortBuffer().put(new short[]{0, 1, 2, 2, 3, 0});
+			this.compositeQuadIndices = RenderSystem.getDevice()
+				.createBuffer(() -> "Iris shared composite indices", GpuBuffer.USAGE_INDEX, indexData);
+			this.compositeQuadIndicesVk = ((VulkanGpuBuffer) this.compositeQuadIndices).vkBuffer();
+		}
+	}
+
+	@Override
+	public boolean drawCompositePass(String name, GraphicsPipeline pipeline, List<GpuTextureView> colors,
+		ViewportData viewport, int width, int height) {
+		if (!(pipeline instanceof VulkanGraphicsShader.Pipeline vkPipeline)) {
+			return false;
+		}
+		this.ensureCompositeQuad();
+		int colorCount = colors.size();
+		if (this.compositeClearScratch.length < colorCount) {
+			this.compositeClearScratch = new Vector4fc[colorCount];
+		}
+		boolean hasClears = this.textures.takeClearsDirect(colors, width, height, this.compositeClearScratch);
+		Vector4fc[] clears = hasClears ? this.compositeClearScratch : null;
+		vkPipeline.bindings().syncForCompositePass(this.synchronization, this.textures, colors, clears, vkPipeline.hasBlending());
+
+		var command = VulkanCommandBridge.commandBuffer();
+		var debug = VulkanCommandBridge.getDevice().instance().debug();
+		debug.beginDebugGroup(command, () -> name);
+		try (var stack = MemoryStack.stackPush()) {
+			this.renderPassCache.beginComposite(command, stack, colors, clears, width, height);
+			int vx = (int) (viewport.viewportX() * width);
+			int vy = (int) (viewport.viewportY() * height);
+			int vw = (int) (width * viewport.scale());
+			int vh = (int) (height * viewport.scale());
+			VK10.vkCmdSetViewport(command, 0,
+				VkViewport.calloc(1, stack).x(vx).y(vy).width(vw).height(vh).minDepth(0.0f).maxDepth(1.0f));
+			var scissor = VkRect2D.calloc(1, stack);
+			scissor.offset().set(0, 0);
+			scissor.extent().set(width, height);
+			VK10.vkCmdSetScissor(command, 0, scissor);
+			VK10.vkCmdBindVertexBuffers(command, 0, stack.longs(this.compositeQuadVerticesVk), stack.longs(0L));
+			VK10.vkCmdBindIndexBuffer(command, this.compositeQuadIndicesVk, 0L, VK10.VK_INDEX_TYPE_UINT16);
+			vkPipeline.bind(command, false, null);
+			VK10.vkCmdDrawIndexed(command, 6, 1, 0, 0, 0);
+			VK10.vkCmdEndRenderPass(command);
+		} finally {
+			debug.endDebugGroup(command);
+			if (hasClears) {
+				Arrays.fill(this.compositeClearScratch, 0, colorCount, null);
+			}
+		}
+		return true;
 	}
 
 	@Override
@@ -147,6 +237,16 @@ public class VulkanRenderBackend implements RenderBackend {
 		this.closed = true;
 		this.mipmaps.close();
 		this.depthMipmaps.close();
+		if (this.compositeQuadVertices != null) {
+			this.compositeQuadVertices.close();
+			this.compositeQuadVertices = null;
+			this.compositeQuadVerticesVk = 0L;
+		}
+		if (this.compositeQuadIndices != null) {
+			this.compositeQuadIndices.close();
+			this.compositeQuadIndices = null;
+			this.compositeQuadIndicesVk = 0L;
+		}
 
 		if (this.shaderCache != null) {
 			this.retire(this.shaderCache::close);

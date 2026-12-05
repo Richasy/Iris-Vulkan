@@ -1,10 +1,12 @@
 package net.irisshaders.iris.vulkan;
 
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.backend.vulkan.VulkanConst;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
+import org.joml.Vector4fc;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VkAttachmentDescription;
@@ -18,6 +20,7 @@ import org.lwjgl.vulkan.VkRenderPassCreateInfo;
 import org.lwjgl.vulkan.VkSubpassDescription;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static net.irisshaders.iris.vulkan.VulkanChecks.check;
@@ -194,6 +197,63 @@ public class VulkanRenderPassCache {
 			return VK10.VK_ATTACHMENT_LOAD_OP_CLEAR;
 		}
 		return attachment.load() ? VK10.VK_ATTACHMENT_LOAD_OP_LOAD : VK10.VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	}
+
+	public void beginComposite(VkCommandBuffer command, MemoryStack stack, List<GpuTextureView> colors,
+		Vector4fc[] clearColors, int areaWidth, int areaHeight) {
+		int colorCount = colors.size();
+		if (this.scratchFormats.length < colorCount) {
+			this.scratchFormats = new int[colorCount];
+			this.scratchLoads = new int[colorCount];
+		}
+		if (this.scratchViews.length < colorCount) {
+			this.scratchViews = new long[colorCount];
+		}
+		int[] formats = this.scratchFormats;
+		int[] loads = this.scratchLoads;
+		long[] views = this.scratchViews;
+		int viewCount = 0;
+		VkClearValue.Buffer clearValues = null;
+		boolean anyNonDefaultLoad = false;
+		int width = Integer.MAX_VALUE;
+		int height = Integer.MAX_VALUE;
+
+		for (int i = 0; i < colorCount; i++) {
+			var rawView = colors.get(i);
+			if (rawView == null) {
+				formats[i] = VK10.VK_FORMAT_UNDEFINED;
+				loads[i] = VK10.VK_ATTACHMENT_LOAD_OP_LOAD;
+				continue;
+			}
+			var view = (VulkanGpuTextureView) rawView;
+			formats[i] = VulkanConst.toVk(view.texture().getFormat());
+			var clear = clearColors != null ? clearColors[i] : null;
+			if (clear != null) {
+				loads[i] = VK10.VK_ATTACHMENT_LOAD_OP_CLEAR;
+				anyNonDefaultLoad = true;
+				if (clearValues == null) {
+					clearValues = VkClearValue.calloc(colorCount, stack);
+				}
+				VulkanTextureOps.clearValue(clearValues.get(viewCount).color(), view.texture().getFormat(), clear);
+			} else {
+				loads[i] = VK10.VK_ATTACHMENT_LOAD_OP_LOAD;
+			}
+			views[viewCount++] = view.vkImageView();
+			width = Math.clamp(view.getWidth(0), 1, width);
+			height = Math.clamp(view.getHeight(0), 1, height);
+		}
+
+		if (clearValues != null) {
+			clearValues.limit(viewCount);
+		}
+		long renderPass = this.getRenderThread(formats, colorCount, VK10.VK_FORMAT_UNDEFINED, loads,
+			VK10.VK_ATTACHMENT_LOAD_OP_LOAD, VK10.VK_IMAGE_LAYOUT_GENERAL);
+		long compatiblePass = anyNonDefaultLoad
+			? this.getRenderThread(formats, colorCount, VK10.VK_FORMAT_UNDEFINED, zeroLoads(colorCount),
+				VK10.VK_ATTACHMENT_LOAD_OP_LOAD, VK10.VK_IMAGE_LAYOUT_GENERAL)
+			: renderPass;
+		this.begin(command, stack, renderPass, compatiblePass, views, viewCount, width, height,
+			0, 0, areaWidth, areaHeight, clearValues);
 	}
 
 	public void begin(VkCommandBuffer command, MemoryStack stack, int[] colors, int depth, long[] views, int width, int height,
