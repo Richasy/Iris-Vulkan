@@ -26,6 +26,7 @@ import org.lwjgl.vulkan.VkSamplerCreateInfo;
 import java.nio.LongBuffer;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLongArray;
 
 import static net.irisshaders.iris.vulkan.VulkanChecks.check;
 
@@ -42,7 +43,7 @@ public class VulkanDescriptorLayouts implements AutoCloseable {
 	private long computeLayout;
 	private final Object2LongMap<List<VulkanShaderBindings.LayoutBinding>> drawLayouts = new Object2LongOpenHashMap<>();
 	private final Long2ObjectMap<List<VulkanShaderBindings.LayoutBinding>> drawLayoutKeys = new Long2ObjectOpenHashMap<>();
-	private final Object2LongMap<GlSampler.Description> samplers = new Object2LongOpenHashMap<>();
+	private final AtomicLongArray samplers = new AtomicLongArray(32);
 	private boolean closed;
 
 	public VulkanDescriptorLayouts(VkDevice device) {
@@ -136,24 +137,54 @@ public class VulkanDescriptorLayouts implements AutoCloseable {
 		return this.drawLayoutKeys.getOrDefault(layout, List.of());
 	}
 
-	public synchronized long sampler(GlSampler.Description description) {
-		long existing = this.samplers.getOrDefault(description, 0L);
+	public static int samplerKey(boolean linear, boolean linearMips, boolean mipmapped, boolean hardwareShadow, boolean clamp) {
+		return (linear ? 1 : 0)
+			| (linearMips ? 2 : 0)
+			| (mipmapped ? 4 : 0)
+			| (hardwareShadow ? 8 : 0)
+			| (clamp ? 16 : 0);
+	}
+
+	public long sampler(GlSampler.Description description) {
+		return this.sampler(description.linear(), description.linearMips(), description.mipmapped(),
+			description.hardwareShadow(), description.clamp());
+	}
+
+	public long sampler(GlSampler.Description state, boolean comparison) {
+		return this.sampler(state.linear(), state.linearMips(), state.mipmapped(), comparison, state.clamp());
+	}
+
+	public long sampler(boolean linear, boolean linearMips, boolean mipmapped, boolean hardwareShadow, boolean clamp) {
+		int key = samplerKey(linear, linearMips, mipmapped, hardwareShadow, clamp);
+		long existing = this.samplers.getAcquire(key);
 		if (existing != 0L) {
 			return existing;
 		}
-		long created = this.createSampler(description);
-		this.samplers.put(description, created);
+		return this.createSamplerCached(key, linear, linearMips, mipmapped, hardwareShadow, clamp);
+	}
+
+	private synchronized long createSamplerCached(int key, boolean linear, boolean linearMips, boolean mipmapped,
+		boolean hardwareShadow, boolean clamp) {
+		if (this.closed) {
+			throw new IllegalStateException("descriptor layouts closed");
+		}
+		long existing = this.samplers.get(key);
+		if (existing != 0L) {
+			return existing;
+		}
+		long created = this.createSampler(linear, linearMips, mipmapped, hardwareShadow, clamp);
+		this.samplers.setRelease(key, created);
 		return created;
 	}
 
-	private long createSampler(GlSampler.Description state) {
+	private long createSampler(boolean linear, boolean linearMips, boolean mipmapped, boolean hardwareShadow, boolean clamp) {
 		try (var stack = MemoryStack.stackPush()) {
-			int address = state.clamp() ? VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT;
-			int filter = state.linear() ? VK10.VK_FILTER_LINEAR : VK10.VK_FILTER_NEAREST;
+			int address = clamp ? VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT;
+			int filter = linear ? VK10.VK_FILTER_LINEAR : VK10.VK_FILTER_NEAREST;
 			var info = VkSamplerCreateInfo.calloc(stack).sType$Default().minFilter(filter).magFilter(filter).mipmapMode(
-					state.mipmapped() && state.linearMips() ? VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR : VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST)
-				.addressModeU(address).addressModeV(address).addressModeW(address).maxLod(state.mipmapped() ? VK10.VK_LOD_CLAMP_NONE : 0)
-				.compareEnable(state.hardwareShadow()).compareOp(VK10.VK_COMPARE_OP_LESS_OR_EQUAL);
+					mipmapped && linearMips ? VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR : VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST)
+				.addressModeU(address).addressModeV(address).addressModeW(address).maxLod(mipmapped ? VK10.VK_LOD_CLAMP_NONE : 0)
+				.compareEnable(hardwareShadow).compareOp(VK10.VK_COMPARE_OP_LESS_OR_EQUAL);
 			var handle = stack.mallocLong(1);
 			check(VK10.vkCreateSampler(this.device, info, null, handle), "create Iris sampler");
 			return handle.get(0);
@@ -166,8 +197,12 @@ public class VulkanDescriptorLayouts implements AutoCloseable {
 			return;
 		}
 		this.closed = true;
-		this.samplers.values().forEach(sampler -> VK10.vkDestroySampler(this.device, sampler, null));
-		this.samplers.clear();
+		for (int i = 0; i < this.samplers.length(); i++) {
+			long sampler = this.samplers.getAndSet(i, 0L);
+			if (sampler != 0L) {
+				VK10.vkDestroySampler(this.device, sampler, null);
+			}
+		}
 		if (this.graphicsLayout != 0L) {
 			VK10.vkDestroyPipelineLayout(this.device, this.graphicsLayout, null);
 			this.graphicsLayout = 0L;
