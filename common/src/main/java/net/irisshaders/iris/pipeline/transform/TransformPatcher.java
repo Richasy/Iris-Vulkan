@@ -356,21 +356,21 @@ public class TransformPatcher {
 				inputs.put(stage, source);
 			}
 		});
-		var samplers = vulkan ? ((net.irisshaders.iris.vulkan.VulkanPackResources) resources.getPackSamplers().getResources())
-			.assign(resources) : null;
-		var buffers = vulkan ? ((net.irisshaders.iris.vulkan.VulkanPackResources) resources.getPackSamplers().getResources())
-			.assignStorageBuffers(resources) : Int2IntMaps.EMPTY_MAP;
-		var key = new ProgramCacheKey(Map.copyOf(inputs), samplers, buffers,
+		var pack = vulkan ? (net.irisshaders.iris.vulkan.VulkanPackResources) resources.getPackSamplers().getResources() : null;
+		var samplers = pack == null ? null : pack.assign(resources);
+		var buffers = pack == null ? Int2IntMaps.EMPTY_MAP : pack.assignStorageBuffers(resources);
+		var storageImages = pack == null ? Map.<String, Integer>of() : pack.assignStorageImages(resources);
+		var key = new ProgramCacheKey(Map.copyOf(inputs), samplers, buffers, storageImages,
 			outputs == null ? null : outputs.outputLocations(), outputs == null ? 0 : outputs.attachmentCount(),
 			uniforms.registeredUniforms(), uniforms.plan(), vulkan);
 		var result = programCache.get(key);
 		if (result == null) {
 			var diskHash = useCache ? TransformDiskCache.hashProgram(key.sources(), key.samplers(), key.buffers(),
-				key.outputs(), key.attachmentCount(), key.registered(), key.uniforms(), key.vulkan()) : null;
+				key.storageImages(), key.outputs(), key.attachmentCount(), key.registered(), key.uniforms(), key.vulkan()) : null;
 			result = TransformDiskCache.loadPatchedShader("s2", diskHash, samplers);
 			if (result == null) {
 				result = VulkanShaderPatcher.patch(key.sources(), key.samplers(), outputs,
-					key.registered()::contains, key.uniforms(), key.vulkan(), key.buffers());
+					key.registered()::contains, key.uniforms(), key.vulkan(), key.buffers(), key.storageImages());
 				TransformDiskCache.savePatchedShader("s2", diskHash, result);
 			}
 			programCache.put(key, result);
@@ -456,7 +456,8 @@ public class TransformPatcher {
 			PatchShaderType.COMPUTE, null);
 	}
 
-	private record ProgramCacheKey(Map<PatchShaderType, String> sources, SamplerBindingPlan samplers, Int2IntMap buffers, List<Integer> outputs, int attachmentCount, Set<String> registered, UniformPlan uniforms, boolean vulkan) {
+	private record ProgramCacheKey(Map<PatchShaderType, String> sources, SamplerBindingPlan samplers, Int2IntMap buffers,
+		Map<String, Integer> storageImages, List<Integer> outputs, int attachmentCount, Set<String> registered, UniformPlan uniforms, boolean vulkan) {
 	}
 
 	private static class CacheKey {

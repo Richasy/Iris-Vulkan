@@ -10,8 +10,11 @@ import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder;
+import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
+import com.mojang.renderpearl.backend.vulkan.VulkanRenderPass;
+import com.mojang.renderpearl.backend.vulkan.checkpoints.CheckpointExtension.CheckpointStorage;
 import net.irisshaders.iris.Iris;
 import net.irisshaders.iris.bench.IrisBench;
 import net.irisshaders.iris.mixinterface.VulkanQueryPoolAccess;
@@ -25,8 +28,10 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkDevice;
-import org.lwjgl.vulkan.VkRenderingInfo;
+import org.lwjgl.vulkan.VkSubpassEndInfo;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -39,6 +44,13 @@ import static org.lwjgl.vulkan.KHRSynchronization2.*;
 // Minecraft owns command and pass lifetime; Iris only substitutes native begin/end for its own passes.
 @Mixin(VulkanCommandEncoder.class)
 public abstract class MixinVulkanCommandEncoder implements VulkanWorldPassAccess {
+	@Shadow
+	@Final
+	private VulkanDevice device;
+	@Shadow
+	@Final
+	private CheckpointStorage checkpointStorage;
+
 	@Unique
 	private VulkanWorldCommands iris$worldPass;
 
@@ -81,15 +93,24 @@ public abstract class MixinVulkanCommandEncoder implements VulkanWorldPassAccess
 		}
 	}
 
-	@WrapOperation(method = "createRenderPass", at = @At(value = "INVOKE", target = "Lorg/lwjgl/vulkan/KHRDynamicRendering;vkCmdBeginRenderingKHR(Lorg/lwjgl/vulkan/VkCommandBuffer;Lorg/lwjgl/vulkan/VkRenderingInfo;)V"))
-	private void iris$beginRenderPass(VkCommandBuffer command, VkRenderingInfo rendering, Operation<Void> original) {
-		if (this.iris$creatingPass == null) {
-			original.call(command, rendering);
-		} else {
-			try (var stack = MemoryStack.stackPush()) {
-				((VulkanRenderBackend) Iris.getRenderBackend()).getRenderPassCache().begin(command, stack, this.iris$creatingPass);
-			}
+	@Inject(method = "createRenderPass", at = @At(value = "INVOKE",
+		target = "Lorg/lwjgl/system/MemoryStack;stackPush()Lorg/lwjgl/system/MemoryStack;"), cancellable = true)
+	private void iris$beginRenderPass(RenderPassDescriptor descriptor, CallbackInfoReturnable<RenderPassBackend> cir) {
+		if (this.iris$creatingPass != descriptor) {
+			return;
 		}
+
+		var encoder = (VulkanCommandEncoder) (Object) this;
+		var command = encoder.commandBuffer();
+		var view = descriptor.attachments().getFirst().textureView();
+		try (var stack = MemoryStack.stackPush()) {
+			((VulkanRenderBackend) Iris.getRenderBackend()).getRenderPassCache().begin(command, stack, descriptor);
+		}
+
+		var pass = new VulkanRenderPass(this.device, encoder, command, this.checkpointStorage, descriptor.renderArea(),
+			view.getWidth(0), view.getHeight(0), descriptor.label());
+		encoder.currentRenderPass = pass;
+		cir.setReturnValue(pass);
 	}
 
 	@Inject(method = "createRenderPass", at = @At("HEAD"))
@@ -230,7 +251,7 @@ public abstract class MixinVulkanCommandEncoder implements VulkanWorldPassAccess
 		}
 	}
 
-	@Inject(method = "copyTextureToBuffer(Lcom/mojang/renderpearl/api/textures/GpuTexture;Lcom/mojang/renderpearl/api/buffers/GpuBuffer;JLjava/lang/Runnable;IIIII)V",
+	@Inject(method = "copyTextureToBuffer(Lcom/mojang/renderpearl/api/textures/GpuTexture;Lcom/mojang/renderpearl/api/buffers/GpuBuffer;JIIIII)V",
 		at = @At("HEAD"))
 	private void iris$syncCopyTextureToBuffer(CallbackInfo ci, @Local(argsOnly = true) GpuTexture texture,
 		@Local(argsOnly = true) GpuBuffer destination) {
@@ -272,12 +293,12 @@ public abstract class MixinVulkanCommandEncoder implements VulkanWorldPassAccess
 		this.iris$worldPass = pass;
 	}
 
-	@WrapOperation(method = "submitRenderPass", at = @At(value = "INVOKE", target = "Lorg/lwjgl/vulkan/KHRDynamicRendering;vkCmdEndRenderingKHR(Lorg/lwjgl/vulkan/VkCommandBuffer;)V"))
-	private void iris$endRenderPass(VkCommandBuffer command, Operation<Void> original) {
+	@WrapOperation(method = "submitRenderPass", at = @At(value = "INVOKE", target = "Lorg/lwjgl/vulkan/VK12;vkCmdEndRenderPass2(Lorg/lwjgl/vulkan/VkCommandBuffer;Lorg/lwjgl/vulkan/VkSubpassEndInfo;)V"))
+	private void iris$endRenderPass(VkCommandBuffer command, VkSubpassEndInfo endInfo, Operation<Void> original) {
 		if (this.iris$worldPass != null && this.iris$worldPass.isOwned()) {
 			VK10.vkCmdEndRenderPass(command);
 		} else {
-			original.call(command);
+			original.call(command, endInfo);
 		}
 	}
 

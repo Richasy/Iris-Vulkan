@@ -2,9 +2,9 @@ package net.irisshaders.iris.pipeline;
 
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout.UniformDescription;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.renderpearl.api.pipeline.UniformType;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
 import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
 import net.irisshaders.iris.backend.GraphicsPipeline;
 import net.irisshaders.iris.gl.blending.BlendMode;

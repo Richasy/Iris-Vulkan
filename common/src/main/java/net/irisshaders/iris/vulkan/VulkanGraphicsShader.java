@@ -97,10 +97,10 @@ public class VulkanGraphicsShader implements GraphicsShader {
 
 	@Override
 	public GraphicsPipeline createPipeline(PipelineState state, boolean background) {
-		return new Pipeline(this.compilePipeline(state, false, background), state);
+		return new Pipeline(this.compilePipeline(state, background), state);
 	}
 
-	private CompletableFuture<VulkanGraphicsPipeline> compilePipeline(PipelineState state, boolean minecraftPass, boolean background) {
+	private CompletableFuture<VulkanGraphicsPipeline> compilePipeline(PipelineState state, boolean background) {
 		int[] formats = new int[state.colorAttachmentCount()];
 		for (int i = 0; i < formats.length; i++) {
 			formats[i] = VulkanConst.toVk(state.colorFormats()[i]);
@@ -113,20 +113,18 @@ public class VulkanGraphicsShader implements GraphicsShader {
 		var device = VulkanCommandBridge.getDevice().vkDevice();
 		var heap = this.pack.getSamplerHeap();
 		var library = this.library;
-		if (library != null && !minecraftPass) {
-			// Prepare both render-pass variants before the link task can be run by the first bind.
+		if (library != null) {
 			library = this.cache.thenApply(library, compiled -> {
-				compiled.prepareFragment(formats, world, false);
-				compiled.prepareFragment(formats, world, true);
+				compiled.prepareFragment(formats, world);
 				return compiled;
 			});
 			this.fragmentCompilations.add(library);
 		}
 		var pipeline = library == null ? this.cache.compilePipeline(this.spirv,
 			spirv -> new VulkanGraphicsPipeline(device, heap, spirv, formats, state.vertexStride(), attributes,
-				state.blendModes(), this.shader.writtenAttachments(), world, this.bindings.drawLayout(), this.extraSet2Layout, minecraftPass), background) : this.cache.compilePipeline(library,
+				state.blendModes(), this.shader.writtenAttachments(), world, this.bindings.drawLayout(), this.extraSet2Layout), background) : this.cache.compilePipeline(library,
 			compiled -> new VulkanGraphicsPipeline(device, heap, compiled, formats, state.vertexStride(), attributes,
-				state.blendModes(), this.shader.writtenAttachments(), world, this.bindings.drawLayout(), minecraftPass), background);
+				state.blendModes(), this.shader.writtenAttachments(), world, this.bindings.drawLayout()), background);
 		this.pipelines.add(pipeline);
 		if (background) {
 			pipeline.whenComplete((result, failure) -> {
@@ -181,17 +179,13 @@ public class VulkanGraphicsShader implements GraphicsShader {
 	public class Pipeline implements GraphicsPipeline {
 		private final CompletableFuture<VulkanGraphicsPipeline> compilation;
 		private final FramebufferDescription framebuffer;
-		private final PipelineState state;
 		private final boolean anyBlend;
-		private CompletableFuture<VulkanGraphicsPipeline> minecraftCompilation;
-		private VulkanGraphicsPipeline minecraftPipeline;
 		private VulkanGraphicsPipeline pipeline;
 		private boolean closed;
 
 		private Pipeline(CompletableFuture<VulkanGraphicsPipeline> compilation, PipelineState state) {
 			this.compilation = compilation;
 			this.framebuffer = state.framebuffer();
-			this.state = state;
 			boolean blend = false;
 			for (var mode : state.blendModes()) {
 				if (mode != null) {
@@ -222,21 +216,8 @@ public class VulkanGraphicsShader implements GraphicsShader {
 			return this.pipeline;
 		}
 
-		public void bind(VkCommandBuffer command, boolean minecraftPass, VulkanBindingState state) {
+		public void bind(VkCommandBuffer command, VulkanBindingState state) {
 			var pipeline = this.getPipeline();
-			// Minecraft-owned passes keep the compatibility variant required by its Vulkan backend.
-			if (minecraftPass) {
-				if (IrisBench.ENABLED) {
-					IrisBench.inc(IrisBench.C_ADAPTED_DRAWS);
-				}
-				if (this.minecraftPipeline == null) {
-					if (this.minecraftCompilation == null) {
-						this.minecraftCompilation = VulkanGraphicsShader.this.compilePipeline(this.state, true, false);
-					}
-					this.minecraftPipeline = CompileTask.await(this.minecraftCompilation);
-				}
-				pipeline = this.minecraftPipeline;
-			}
 			VulkanGraphicsShader.this.bindings.bind(command, pipeline.layout(), VK10.VK_PIPELINE_BIND_POINT_GRAPHICS,
 				VulkanGraphicsShader.this.uniforms, state);
 			pipeline.bind(command, state);
@@ -257,14 +238,6 @@ public class VulkanGraphicsShader implements GraphicsShader {
 		public void close() {
 			if (!this.closed) {
 				this.closed = true;
-				if (this.minecraftCompilation != null) {
-					this.minecraftCompilation.handle((pipeline, failure) -> {
-						if (pipeline != null) {
-							pipeline.close();
-						}
-						return null;
-					}).join();
-				}
 				this.compilation.handle((pipeline, failure) -> {
 					if (pipeline != null) {
 						pipeline.close();

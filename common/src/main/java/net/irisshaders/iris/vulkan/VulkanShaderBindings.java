@@ -12,11 +12,11 @@ import net.irisshaders.iris.pipeline.transform.PatchShaderType;
 import net.irisshaders.iris.pipeline.transform.ShaderResourceLayout;
 import net.irisshaders.iris.samplers.ProgramSamplers;
 import net.irisshaders.iris.samplers.SamplerHeapLayout;
+import net.irisshaders.iris.samplers.VulkanHeapLayout;
 import net.irisshaders.iris.shaderpack.FilledIndirectPointer;
 import net.irisshaders.iris.uniforms.buffer.DrawUniforms;
 import org.joml.Vector4fc;
 import org.lwjgl.system.MemoryStack;
-import org.lwjgl.vulkan.KHRPushDescriptor;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkDescriptorBufferInfo;
@@ -39,6 +39,7 @@ public class VulkanShaderBindings {
 	private final PackSamplerEntry[] packSamplers;
 	private final DrawSamplerEntry[] drawSamplers;
 	private final DrawResourceEntry[] drawResources;
+	private final int[] storageImages;
 	private final ShaderStorageBuffer[] packStorageBuffers;
 	private final boolean[] packStorageBufferWrites;
 	private final long sampledStages;
@@ -57,6 +58,8 @@ public class VulkanShaderBindings {
 	public VulkanShaderBindings(ProgramSamplers resources, net.irisshaders.iris.pipeline.transform.PatchedShader shader) {
 		this.pack = (VulkanPackResources) resources.getPackSamplers().getResources();
 		this.heap = this.pack.getSamplerHeap();
+		this.storageImages = shader.layout().descriptors().stream().filter(d -> d.kind() == ShaderResourceLayout.Kind.IMAGE)
+			.mapToInt(d -> d.binding() - VulkanHeapLayout.STORAGE_IMAGES_BINDING).distinct().toArray();
 		if (shader.layout().uniformBufferSize() > 0) {
 			try (var stack = MemoryStack.stackPush()) {
 				var properties = VkPhysicalDeviceProperties.calloc(stack);
@@ -211,12 +214,14 @@ public class VulkanShaderBindings {
 			return;
 		}
 		this.syncCompositeShared(sync, textures);
-		var colors = descriptor.colorAttachments();
+		var subpass = descriptor.layout().subpass(0);
+		var colors = subpass.colorAttachments();
 		for (int i = 0; i < colors.size(); i++) {
-			var att = colors.get(i);
-			if (att == null) continue;
+			int attachmentIndex = colors.getByte(i);
+			if (attachmentIndex < 0) continue;
+			var att = descriptor.attachments().get(attachmentIndex);
 			long img = ((VulkanGpuTexture) att.textureView().texture()).vkImage();
-			long attReads = (anyBlend || att.clearValue().isEmpty()) ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT_KHR : 0L;
+			long attReads = (anyBlend || att.clearValue() == null) ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT_KHR : 0L;
 			sync.writeImage(img, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR, attReads, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR);
 		}
 		sync.commitBatch(IrisBench.C_BARRIER_COMPOSITE);
@@ -411,6 +416,7 @@ public class VulkanShaderBindings {
 				this.pack.updatePackSampler(this.heap, frame, entry.imageIndex(), entry.samplerIndex(), entry.binding(), entry.comparison());
 			}
 		}
+		this.heap.updateStorageImages(this.storageImages);
 		this.heap.bind(frame, command, bindPoint, state);
 		if (this.totalDrawWrites == 0) {
 			if (benchStart != 0L) {
@@ -528,7 +534,7 @@ public class VulkanShaderBindings {
 				bufferInfos.position(0).limit(totalBufferSlices);
 				bufferInfoIndex += sliceCount;
 			}
-			KHRPushDescriptor.vkCmdPushDescriptorSetKHR(command, bindPoint, layout, SamplerHeapLayout.DRAW_DESCRIPTOR_SET, writes);
+			VulkanCommandBridge.bindDrawDescriptors(command, bindPoint, layout, this.drawLayout, writes, stack);
 			if (IrisBench.ENABLED) {
 				IrisBench.inc(IrisBench.C_VK_PUSH_DESCRIPTORS);
 			}

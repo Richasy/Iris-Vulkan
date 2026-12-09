@@ -112,14 +112,15 @@ public class VulkanRenderPassCache {
 	}
 
 	public void begin(VkCommandBuffer command, MemoryStack stack, RenderPassDescriptor descriptor) {
-		var colorAttachments = descriptor.colorAttachments();
+		var subpass = descriptor.layout().subpass(0);
+		var colorAttachments = subpass.colorAttachments();
 		int colorCount = colorAttachments.size();
-		var depthAttachment = descriptor.depthAttachment();
+		int depthAttachment = subpass.depthStencilAttachment();
 		if (this.scratchFormats.length < colorCount) {
 			this.scratchFormats = new int[colorCount];
 			this.scratchLoads = new int[colorCount];
 		}
-		int maxViews = colorCount + (depthAttachment == null ? 0 : 1);
+		int maxViews = colorCount + (depthAttachment >= 0 ? 1 : 0);
 		if (this.scratchViews.length < maxViews) {
 			this.scratchViews = new long[maxViews];
 		}
@@ -133,25 +134,25 @@ public class VulkanRenderPassCache {
 		int height = Integer.MAX_VALUE;
 
 		for (int i = 0; i < colorCount; i++) {
-			var attachment = colorAttachments.get(i);
-			if (attachment == null) {
+			int attachmentIndex = colorAttachments.getByte(i);
+			if (attachmentIndex < 0) {
 				formats[i] = VK10.VK_FORMAT_UNDEFINED;
 				loads[i] = VK10.VK_ATTACHMENT_LOAD_OP_LOAD;
 				continue;
 			}
 
+			var attachment = descriptor.attachments().get(attachmentIndex);
 			var view = (VulkanGpuTextureView) attachment.textureView();
 			formats[i] = VulkanConst.toVk(view.texture().getFormat());
-			var clear = attachment.clearValue();
-			if (clear.isPresent()) {
-				loads[i] = VK10.VK_ATTACHMENT_LOAD_OP_CLEAR;
+			loads[i] = loadOp(attachment);
+			if (loads[i] != VK10.VK_ATTACHMENT_LOAD_OP_LOAD) {
 				anyNonDefaultLoad = true;
+			}
+			if (attachment.clearValue() != null) {
 				if (clearValues == null) {
 					clearValues = VkClearValue.calloc(maxViews, stack);
 				}
-				VulkanTextureOps.clearValue(clearValues.get(viewCount).color(), view.texture().getFormat(), clear.get());
-			} else {
-				loads[i] = VK10.VK_ATTACHMENT_LOAD_OP_LOAD;
+				VulkanTextureOps.clearValue(clearValues.get(viewCount).color(), view.texture().getFormat(), attachment.clearValue().color());
 			}
 			views[viewCount++] = view.vkImageView();
 			width = Math.clamp(view.getWidth(0), 1, width);
@@ -160,17 +161,19 @@ public class VulkanRenderPassCache {
 
 		int depthFormat = VK10.VK_FORMAT_UNDEFINED;
 		int depthLoad = VK10.VK_ATTACHMENT_LOAD_OP_LOAD;
-		if (depthAttachment != null) {
-			var depth = (VulkanGpuTextureView) depthAttachment.textureView();
+		if (depthAttachment >= 0) {
+			var attachment = descriptor.attachments().get(depthAttachment);
+			var depth = (VulkanGpuTextureView) attachment.textureView();
 			depthFormat = VulkanConst.toVk(depth.texture().getFormat());
-			var clear = depthAttachment.clearValue();
-			if (clear.isPresent()) {
-				depthLoad = VK10.VK_ATTACHMENT_LOAD_OP_CLEAR;
+			depthLoad = loadOp(attachment);
+			if (depthLoad != VK10.VK_ATTACHMENT_LOAD_OP_LOAD) {
 				anyNonDefaultLoad = true;
+			}
+			if (attachment.clearValue() != null) {
 				if (clearValues == null) {
 					clearValues = VkClearValue.calloc(maxViews, stack);
 				}
-				clearValues.get(viewCount).depthStencil().depth((float) clear.getAsDouble());
+				clearValues.get(viewCount).depthStencil().depth(attachment.clearValue().depth());
 			}
 			views[viewCount++] = depth.vkImageView();
 			width = Math.clamp(depth.getWidth(0), 1, width);
@@ -187,6 +190,13 @@ public class VulkanRenderPassCache {
 		var area = descriptor.renderArea();
 		this.begin(command, stack, renderPass, compatiblePass, views, viewCount, width, height,
 			area.x(), area.y(), area.width(), area.height(), clearValues);
+	}
+
+	private static int loadOp(RenderPassDescriptor.Attachment attachment) {
+		if (attachment.clearValue() != null) {
+			return VK10.VK_ATTACHMENT_LOAD_OP_CLEAR;
+		}
+		return attachment.load() ? VK10.VK_ATTACHMENT_LOAD_OP_LOAD : VK10.VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 	}
 
 	public void beginComposite(VkCommandBuffer command, MemoryStack stack, List<GpuTextureView> colors,

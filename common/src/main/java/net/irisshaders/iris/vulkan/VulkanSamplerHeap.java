@@ -18,17 +18,22 @@ import org.lwjgl.vulkan.*;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 import static net.irisshaders.iris.vulkan.VulkanChecks.check;
 
 public class VulkanSamplerHeap implements AutoCloseable {
+	private static final int DRAW_DESCRIPTOR_HEADROOM = 32;
+	private static final int FRAME_UNIFORM_COUNT = 15;
+
 	private final VkDevice device;
 	private final VulkanDescriptorLayouts sharedLayouts;
 	private final VulkanHeapLayout layout;
 	private int imageCount;
 	private final Long2IntMap samplerIndices = new Long2IntOpenHashMap();
 	private final List<Supplier<GpuBufferSlice>> buffers = new ArrayList<>();
+	private final List<LongSupplier> storageImages = new ArrayList<>();
 	private GpuBufferSlice frameUniforms;
 	private VulkanStorageBuffer mipmapCounter;
 	private int mipmapCounterIndex;
@@ -59,12 +64,12 @@ public class VulkanSamplerHeap implements AutoCloseable {
 		this.layout = sharedLayouts.layout();
 		try (var stack = MemoryStack.stackPush()) {
 			int[] types = {VK10.VK_DESCRIPTOR_TYPE_SAMPLER, VK10.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-				VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
-			int[] counts = {this.layout.samplers(), this.layout.images(), this.layout.buffers(), 15};
+				VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+			int[] counts = {this.layout.samplers(), this.layout.images(), this.layout.buffers(), FRAME_UNIFORM_COUNT, this.layout.storageImages()};
 			var handle = stack.mallocLong(1);
 			long setLayout = this.sharedLayouts.setLayout();
-			var sizes = VkDescriptorPoolSize.calloc(types.length, stack);
-			for (int i = 0; i < types.length; i++) {
+			var sizes = VkDescriptorPoolSize.calloc(this.layout.storageImages() == 0 ? types.length - 1 : types.length, stack);
+			for (int i = 0; i < sizes.capacity(); i++) {
 				sizes.get(i).type(types[i]).descriptorCount(counts[i] * frames.length);
 			}
 			check(VK10.vkCreateDescriptorPool(this.device, VkDescriptorPoolCreateInfo.calloc(stack).sType$Default()
@@ -102,7 +107,7 @@ public class VulkanSamplerHeap implements AutoCloseable {
 	}
 
 	public static VkDescriptorSetLayoutCreateInfo layoutInfo(VulkanHeapLayout layout, MemoryStack stack) {
-		var bindings = VkDescriptorSetLayoutBinding.calloc(4, stack);
+		var bindings = VkDescriptorSetLayoutBinding.calloc(4 + layout.storageImages(), stack);
 		bindings.get(0).binding(VulkanHeapLayout.SAMPLERS_BINDING).descriptorType(VK10.VK_DESCRIPTOR_TYPE_SAMPLER)
 			.descriptorCount(layout.samplers()).stageFlags(VK10.VK_SHADER_STAGE_ALL);
 		bindings.get(1).binding(VulkanHeapLayout.IMAGES_BINDING).descriptorType(VK10.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
@@ -111,21 +116,26 @@ public class VulkanSamplerHeap implements AutoCloseable {
 			.descriptorCount(layout.buffers()).stageFlags(VK10.VK_SHADER_STAGE_ALL);
 		// our frame UBO! I actually only need 1, but I intentionally bumped it to 15 here just in case a few mods want to eat some, and it stays under the GTX limit
 		bindings.get(3).binding(VulkanHeapLayout.FRAME_UNIFORMS_BINDING).descriptorType(VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-			.descriptorCount(15).stageFlags(VK10.VK_SHADER_STAGE_ALL);
-		int flags = VK12.VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK12.VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT
-			| VK12.VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+			.descriptorCount(FRAME_UNIFORM_COUNT).stageFlags(VK10.VK_SHADER_STAGE_ALL);
+		int updateUnused = VK12.VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT | VK12.VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+		int updateAfterBind = VK12.VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | updateUnused;
+		var flags = stack.mallocInt(bindings.capacity());
+		flags.put(0, updateAfterBind).put(1, updateAfterBind).put(2, updateAfterBind).put(3, updateUnused);
+		for (int i = 0; i < layout.storageImages(); i++) {
+			bindings.get(4 + i).binding(VulkanHeapLayout.STORAGE_IMAGES_BINDING + i)
+				.descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1).stageFlags(VK10.VK_SHADER_STAGE_ALL);
+			flags.put(4 + i, updateUnused);
+		}
 		return VkDescriptorSetLayoutCreateInfo.calloc(stack).sType$Default().pBindings(bindings)
 			.flags(VK12.VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT)
-			.pNext(VkDescriptorSetLayoutBindingFlagsCreateInfo.calloc(stack).sType$Default().pBindingFlags(stack.ints(flags, flags, flags,
-				VK12.VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT | VK12.VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT)));
+			.pNext(VkDescriptorSetLayoutBindingFlagsCreateInfo.calloc(stack).sType$Default().pBindingFlags(flags));
 	}
 
 	public static VulkanHeapLayout selectLayout(VkDevice device, MemoryStack stack) {
-		var push = VkPhysicalDevicePushDescriptorPropertiesKHR.calloc(stack).sType$Default();
-		var indexing = VkPhysicalDeviceDescriptorIndexingProperties.calloc(stack).sType$Default().pNext(push.address());
+		var indexing = VkPhysicalDeviceDescriptorIndexingProperties.calloc(stack).sType$Default();
 		var properties = VkPhysicalDeviceProperties2.calloc(stack).sType$Default().pNext(indexing);
 		VK11.vkGetPhysicalDeviceProperties2(device.getPhysicalDevice(), properties);
-		var preferred = maximumLayout(indexing, push.maxPushDescriptors());
+		var preferred = maximumLayout(indexing);
 		if (supportsLayout(device, preferred, stack)) return preferred;
 
 		VulkanHeapLayout selected = null;
@@ -133,7 +143,7 @@ public class VulkanSamplerHeap implements AutoCloseable {
 		int high = preferred.images() - 1;
 		while (low <= high) {
 			int images = (low + high) / 2;
-			var candidate = new VulkanHeapLayout(preferred.samplers(), images, preferred.buffers());
+			var candidate = new VulkanHeapLayout(preferred.samplers(), images, preferred.buffers(), preferred.storageImages());
 			if (supportsLayout(device, candidate, stack)) {
 				selected = candidate;
 				low = images + 1;
@@ -145,24 +155,28 @@ public class VulkanSamplerHeap implements AutoCloseable {
 		return selected;
 	}
 
-	public static VulkanHeapLayout maximumLayout(VkPhysicalDeviceDescriptorIndexingProperties indexing, int pushDescriptors) {
-		long draw = Integer.toUnsignedLong(pushDescriptors);
+	public static VulkanHeapLayout maximumLayout(VkPhysicalDeviceDescriptorIndexingProperties indexing) {
 		int samplers = VulkanHeapLayout.SAMPLER_COUNT;
 		long samplerLimit = Math.min(Integer.toUnsignedLong(indexing.maxPerStageDescriptorUpdateAfterBindSamplers()),
 			Integer.toUnsignedLong(indexing.maxDescriptorSetUpdateAfterBindSamplers()));
 		int buffers = (int) Math.min(VulkanHeapLayout.BUFFER_COUNT,
 			Math.min(Integer.toUnsignedLong(indexing.maxPerStageDescriptorUpdateAfterBindStorageBuffers()),
 				Integer.toUnsignedLong(indexing.maxDescriptorSetUpdateAfterBindStorageBuffers())));
-		long resources = Math.min(Integer.toUnsignedLong(indexing.maxPerStageUpdateAfterBindResources()) - draw,
+		long resources = Math.min(Integer.toUnsignedLong(indexing.maxPerStageUpdateAfterBindResources()) - DRAW_DESCRIPTOR_HEADROOM,
 			Integer.toUnsignedLong(indexing.maxUpdateAfterBindDescriptorsInAllPools()) / VulkanHeapLayout.FRAMES_IN_FLIGHT);
 		long sampledImages = Math.min(Integer.toUnsignedLong(indexing.maxPerStageDescriptorUpdateAfterBindSampledImages()),
-			Integer.toUnsignedLong(indexing.maxDescriptorSetUpdateAfterBindSampledImages())) - draw;
+			Integer.toUnsignedLong(indexing.maxDescriptorSetUpdateAfterBindSampledImages())) - DRAW_DESCRIPTOR_HEADROOM;
+		long storageImageLimit = Math.min(Integer.toUnsignedLong(indexing.maxPerStageDescriptorUpdateAfterBindStorageImages()),
+			Integer.toUnsignedLong(indexing.maxDescriptorSetUpdateAfterBindStorageImages()));
+		int storageImages = (int) Math.max(0, Math.min(VulkanHeapLayout.STORAGE_IMAGE_COUNT,
+			Math.min(storageImageLimit, resources - samplers - buffers - FRAME_UNIFORM_COUNT - 1)));
 		// WHY DOES THIS LIMIT EXIST???
-		int images = (int) Math.min(VulkanHeapLayout.IMAGE_COUNT, Math.min(sampledImages, resources - samplers - buffers - 1));
-		if (samplerLimit < samplers + draw || buffers < 128 || images < 1) {
+		int images = (int) Math.min(VulkanHeapLayout.IMAGE_COUNT,
+			Math.min(sampledImages, resources - samplers - buffers - FRAME_UNIFORM_COUNT - storageImages));
+		if (samplerLimit < samplers + DRAW_DESCRIPTOR_HEADROOM || buffers < 128 || images < 1) {
 			throw new IllegalArgumentException("device cannot support Iris's frame descriptor heap");
 		}
-		return new VulkanHeapLayout(samplers, images, buffers);
+		return new VulkanHeapLayout(samplers, images, buffers, storageImages);
 	}
 
 	private static boolean supportsLayout(VkDevice device, VulkanHeapLayout layout, MemoryStack stack) {
@@ -285,6 +299,23 @@ public class VulkanSamplerHeap implements AutoCloseable {
 		return index;
 	}
 
+	int addStorageImage(LongSupplier view) {
+		int index = this.storageImages.size();
+		if (index == this.layout.storageImages()) {
+			throw new IllegalArgumentException("shader pack exceeds Vulkan storage image heap capacity: " + this.layout.storageImages());
+		}
+		this.storageImages.add(view);
+		return index;
+	}
+
+	void updateStorageImages(int[] indices) {
+		if (indices.length == 0) return;
+		var frame = this.frame();
+		for (int index : indices) {
+			frame.writeStorageImage(index, this.storageImages.get(index).getAsLong());
+		}
+	}
+
 	public void update(DescriptorIndices indices, ImageSampler sampled) {
 		var frame = this.frame();
 		frame.writeImage(indices.image(), sampled.imageView(), sampled.imageLayout());
@@ -356,6 +387,14 @@ public class VulkanSamplerHeap implements AutoCloseable {
 		private int dirtyBufferCount;
 		private int pendingBufferCount;
 
+		private final long[] writtenStorageImages;
+		private final long[] pendingStorageImages;
+		private final boolean[] storageImageDirty;
+		private final boolean[] storageImageQueued;
+		private final int[] dirtyStorageImages;
+		private int dirtyStorageImageCount;
+		private int pendingStorageImageCount;
+
 		private long writtenFrameUboBuffer;
 		private long writtenFrameUboOffset;
 		private long writtenFrameUboRange;
@@ -395,12 +434,20 @@ public class VulkanSamplerHeap implements AutoCloseable {
 			this.bufferDirty = new boolean[bufferCap];
 			this.bufferQueued = new boolean[bufferCap];
 			this.dirtyBuffers = new int[bufferCap];
+
+			int storageImageCap = layout.storageImages();
+			this.writtenStorageImages = new long[storageImageCap];
+			this.pendingStorageImages = new long[storageImageCap];
+			this.storageImageDirty = new boolean[storageImageCap];
+			this.storageImageQueued = new boolean[storageImageCap];
+			this.dirtyStorageImages = new int[storageImageCap];
 		}
 
 		private void clearPending() {
 			this.clearDirtyImages();
 			this.clearDirtySamplers();
 			this.clearDirtyBuffers();
+			this.clearDirtyStorageImages();
 			this.frameUboDirty = false;
 		}
 
@@ -432,6 +479,16 @@ public class VulkanSamplerHeap implements AutoCloseable {
 			}
 			this.dirtyBufferCount = 0;
 			this.pendingBufferCount = 0;
+		}
+
+		private void clearDirtyStorageImages() {
+			for (int i = 0; i < this.dirtyStorageImageCount; i++) {
+				int idx = this.dirtyStorageImages[i];
+				this.storageImageDirty[idx] = false;
+				this.storageImageQueued[idx] = false;
+			}
+			this.dirtyStorageImageCount = 0;
+			this.pendingStorageImageCount = 0;
 		}
 
 		private void begin(long submission) {
@@ -531,14 +588,34 @@ public class VulkanSamplerHeap implements AutoCloseable {
 			}
 		}
 
+		public void writeStorageImage(int index, long view) {
+			if (this.writtenStorageImages[index] == view) {
+				if (this.storageImageDirty[index]) {
+					this.storageImageDirty[index] = false;
+					this.pendingStorageImageCount--;
+				}
+				return;
+			}
+			this.pendingStorageImages[index] = view;
+			if (!this.storageImageDirty[index]) {
+				this.storageImageDirty[index] = true;
+				this.pendingStorageImageCount++;
+				if (!this.storageImageQueued[index]) {
+					this.storageImageQueued[index] = true;
+					this.dirtyStorageImages[this.dirtyStorageImageCount++] = index;
+				}
+			}
+		}
+
 		public void flushDescriptors() {
-			int imageCount = this.pendingImageCount + this.pendingSamplerCount;
+			int imageCount = this.pendingImageCount + this.pendingSamplerCount + this.pendingStorageImageCount;
 			int bufferCount = this.pendingBufferCount + (this.frameUboDirty ? 1 : 0);
 			int count = imageCount + bufferCount;
 			if (count == 0) {
 				if (this.dirtyImageCount != 0) this.clearDirtyImages();
 				if (this.dirtySamplerCount != 0) this.clearDirtySamplers();
 				if (this.dirtyBufferCount != 0) this.clearDirtyBuffers();
+				if (this.dirtyStorageImageCount != 0) this.clearDirtyStorageImages();
 				return;
 			}
 			int writeBytes = count * VkWriteDescriptorSet.SIZEOF;
@@ -585,6 +662,19 @@ public class VulkanSamplerHeap implements AutoCloseable {
 				var write = writes.get(i++).sType$Default().dstSet(this.set).dstBinding(VulkanHeapLayout.IMAGES_BINDING)
 					.dstArrayElement(idx).descriptorType(VK10.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE).descriptorCount(1);
 				images.get(imageIndex).imageView(this.pendingImageViews[idx]).sampler(0L).imageLayout(this.pendingImageLayouts[idx]);
+				images.position(imageIndex).limit(imageIndex + 1);
+				write.pImageInfo(images);
+				images.position(0).limit(imageCount);
+				imageIndex++;
+			}
+
+			for (int k = 0; k < this.dirtyStorageImageCount; k++) {
+				int idx = this.dirtyStorageImages[k];
+				if (!this.storageImageDirty[idx]) continue;
+				var write = writes.get(i++).sType$Default().dstSet(this.set)
+					.dstBinding(VulkanHeapLayout.STORAGE_IMAGES_BINDING + idx)
+					.dstArrayElement(0).descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1);
+				images.get(imageIndex).imageView(this.pendingStorageImages[idx]).sampler(0L).imageLayout(VK10.VK_IMAGE_LAYOUT_GENERAL);
 				images.position(imageIndex).limit(imageIndex + 1);
 				write.pImageInfo(images);
 				images.position(0).limit(imageCount);
@@ -655,6 +745,22 @@ public class VulkanSamplerHeap implements AutoCloseable {
 			}
 			this.dirtyBufferCount = 0;
 			this.pendingBufferCount = 0;
+
+			if (this.pendingStorageImageCount > 0) {
+				for (int k = 0; k < this.dirtyStorageImageCount; k++) {
+					int idx = this.dirtyStorageImages[k];
+					if (this.storageImageDirty[idx]) {
+						this.writtenStorageImages[idx] = this.pendingStorageImages[idx];
+						this.storageImageDirty[idx] = false;
+					}
+					this.storageImageQueued[idx] = false;
+				}
+				this.dirtyStorageImageCount = 0;
+				this.pendingStorageImageCount = 0;
+				this.nonUpdateAfterBindEpoch++;
+			} else if (this.dirtyStorageImageCount != 0) {
+				this.clearDirtyStorageImages();
+			}
 
 			if (this.frameUboDirty) {
 				this.writtenFrameUboBuffer = this.pendingFrameUboBuffer;

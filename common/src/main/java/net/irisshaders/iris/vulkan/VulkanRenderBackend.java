@@ -81,11 +81,8 @@ public class VulkanRenderBackend implements RenderBackend {
 	@Override
 	public IrisRenderPass createCompositeRenderPass(String name, GraphicsPipeline pipeline, List<GpuTextureView> colors,
 		int width, int height) {
-		var builder = RenderPassDescriptor.builder(() -> name).withRenderArea(new RenderArea(0, 0, width, height));
-		for (int i = 0; i < colors.size(); i++) {
-			builder.withColorAttachment(colors.get(i), Optional.empty());
-		}
-		var descriptor = this.textures.takeClears(builder.build());
+		var descriptor = this.textures.takeClears(
+			RenderBackend.describeRenderPass(() -> name, colors, null, new RenderArea(0, 0, width, height)));
 		if (pipeline instanceof VulkanGraphicsShader.Pipeline vkPipeline) {
 			vkPipeline.bindings().syncForGraphicsPass(this.synchronization, this.textures, descriptor, vkPipeline.hasBlending());
 			return new VulkanWorldCommands(descriptor, true);
@@ -156,7 +153,7 @@ public class VulkanRenderBackend implements RenderBackend {
 			VK10.vkCmdSetScissor(command, 0, scissor);
 			VK10.vkCmdBindVertexBuffers(command, 0, stack.longs(this.compositeQuadVerticesVk), stack.longs(0L));
 			VK10.vkCmdBindIndexBuffer(command, this.compositeQuadIndicesVk, 0L, VK10.VK_INDEX_TYPE_UINT16);
-			vkPipeline.bind(command, false, null);
+			vkPipeline.bind(command, null);
 			VK10.vkCmdDrawIndexed(command, 6, 1, 0, 0, 0);
 			VK10.vkCmdEndRenderPass(command);
 		} finally {

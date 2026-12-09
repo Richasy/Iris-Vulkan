@@ -3,8 +3,8 @@ package net.irisshaders.iris.pipeline.transform;
 import com.google.common.hash.HashCode;
 import com.google.common.hash.Hasher;
 import com.google.common.hash.Hashing;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.renderpearl.api.GpuFormat;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
 import it.unimi.dsi.fastutil.ints.Int2IntMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
 import net.irisshaders.iris.Iris;
@@ -114,7 +114,7 @@ public final class TransformDiskCache {
 	}
 
 	public static HashCode hashProgram(Map<PatchShaderType, String> sources, SamplerBindingPlan samplers, Int2IntMap buffers,
-		List<Integer> outputs, int attachmentCount, Set<String> registered, UniformPlan uniforms, boolean vulkan) {
+		Map<String, Integer> storageImages, List<Integer> outputs, int attachmentCount, Set<String> registered, UniformPlan uniforms, boolean vulkan) {
 		Hasher h = Hashing.sha256().newHasher();
 		putString(h, CACHE_VERSION);
 		putString(h, "program");
@@ -122,6 +122,15 @@ public final class TransformDiskCache {
 		putStageMap(h, sources);
 		putSamplerBindingPlan(h, samplers);
 		putInt2IntMap(h, buffers);
+		if (storageImages == null || storageImages.isEmpty()) {
+			h.putInt(0);
+		} else {
+			h.putInt(storageImages.size());
+			storageImages.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(e -> {
+				putString(h, e.getKey());
+				h.putInt(e.getValue());
+			});
+		}
 		if (outputs == null) {
 			h.putInt(-1);
 		} else {

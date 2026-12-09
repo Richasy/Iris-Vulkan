@@ -7,7 +7,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMaps;
 import net.irisshaders.iris.Iris;
@@ -102,8 +102,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.TextureFilteringMethod;
 import net.minecraft.client.gui.components.debug.DebugScreenDisplayer;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
-import net.minecraft.client.renderer.texture.AbstractTexture;
-import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.client.renderer.texture.TextureHandle;
 import net.minecraft.world.level.dimension.DimensionType;
 import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.Nullable;
@@ -141,8 +140,8 @@ public class IrisRenderingPipeline implements WorldRenderingPipeline, ShaderRend
 	private final CompositeRenderer compositeRenderer;
 	private final FinalPassRenderer finalPassRenderer;
 	private final CustomTextureManager customTextureManager;
-	private final DynamicTexture whitePixel;
-	private final DynamicTexture biggerWhitePixel;
+	private final NativeImageBackedSingleColorTexture whitePixel;
+	private final NativeImageBackedSingleColorTexture biggerWhitePixel;
 	private final FrameUpdateNotifier updateNotifier;
 	private final CenterDepthSampler centerDepthSampler;
 	private final ColorSpaceConverter colorSpaceConverter;
@@ -199,9 +198,9 @@ public class IrisRenderingPipeline implements WorldRenderingPipeline, ShaderRend
 	private boolean isRenderingWorld;
 	private boolean isMainBound;
 	private boolean shouldBindPBR;
-	private AbstractTexture currentNormalTexture;
+	private TextureHandle currentNormalTexture;
 	private GpuSampler normalNativeSampler, specularNativeSampler;
-	private AbstractTexture currentSpecularTexture;
+	private TextureHandle currentSpecularTexture;
 	private ColorSpace currentColorSpace;
 	private GlSampler normalSampler = GlSampler.MIPPED_NEAREST, specularSampler = GlSampler.MIPPED_NEAREST;
 	private int albedoTex;
@@ -880,7 +879,7 @@ public class IrisRenderingPipeline implements WorldRenderingPipeline, ShaderRend
 
 	@Override
 	public int getCurrentNormalTexture() {
-		return this.currentNormalTexture == null ? 0 : TextureTracker.INSTANCE.identity(this.currentNormalTexture.getTexture());
+		return this.currentNormalTexture == null ? 0 : TextureTracker.INSTANCE.identity(this.currentNormalTexture.textureView().texture());
 	}
 
 	public GlSampler getNormalSampler() {
@@ -893,7 +892,7 @@ public class IrisRenderingPipeline implements WorldRenderingPipeline, ShaderRend
 
 	@Override
 	public int getCurrentSpecularTexture() {
-		return this.currentSpecularTexture == null ? 0 : TextureTracker.INSTANCE.identity(this.currentSpecularTexture.getTexture());
+		return this.currentSpecularTexture == null ? 0 : TextureTracker.INSTANCE.identity(this.currentSpecularTexture.textureView().texture());
 	}
 
 	@Override
@@ -943,6 +942,8 @@ public class IrisRenderingPipeline implements WorldRenderingPipeline, ShaderRend
 			initializedBlockIds = true;
 		}
 
+		this.currentNormalTexture = null;
+		this.currentSpecularTexture = null;
 		PBRTextureManager.INSTANCE.onNewFrame();
 
 		this.updateNotifier.onNewFrame();
@@ -1076,7 +1077,7 @@ public class IrisRenderingPipeline implements WorldRenderingPipeline, ShaderRend
 		if (this.shadowRenderer != null) {
 			shadowRenderer.addDebugText(messages);
 		} else {
-			messages.addLine("[Iris] Shadow Maps: not used by shader pack");
+			messages.addToGroup(ShadowRenderer.DEBUG_GROUP, "[Iris] Shadow Maps: not used by shader pack");
 		}
 	}
 
@@ -1246,12 +1247,12 @@ public class IrisRenderingPipeline implements WorldRenderingPipeline, ShaderRend
 
 	public GpuTextureView normalTextureView() {
 		return (this.currentNormalTexture == null ? PBRTextureManager.INSTANCE.getDefaultHolder()
-			.normalTexture() : this.currentNormalTexture).getTextureView();
+			.normalTexture() : this.currentNormalTexture).textureView();
 	}
 
 	public GpuTextureView specularTextureView() {
 		return (this.currentSpecularTexture == null ? PBRTextureManager.INSTANCE.getDefaultHolder()
-			.specularTexture() : this.currentSpecularTexture).getTextureView();
+			.specularTexture() : this.currentSpecularTexture).textureView();
 	}
 
 	public ShaderMap getShaderMap() {
@@ -1331,11 +1332,11 @@ public class IrisRenderingPipeline implements WorldRenderingPipeline, ShaderRend
 		return dhCompat;
 	}
 
-	public AbstractTexture getWhitePixel() {
+	public NativeImageBackedSingleColorTexture getWhitePixel() {
 		return whitePixel;
 	}
 
-	public AbstractTexture getBiggerWhitePixel() {
+	public NativeImageBackedSingleColorTexture getBiggerWhitePixel() {
 		return biggerWhitePixel;
 	}
 
