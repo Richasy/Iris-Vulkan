@@ -214,12 +214,14 @@ public class VulkanShaderBindings {
 			return;
 		}
 		this.syncCompositeShared(sync, textures);
-		var colors = descriptor.colorAttachments();
+		var subpass = descriptor.layout().subpass(0);
+		var colors = subpass.colorAttachments();
 		for (int i = 0; i < colors.size(); i++) {
-			var att = colors.get(i);
-			if (att == null) continue;
+			int attachmentIndex = colors.getByte(i);
+			if (attachmentIndex < 0) continue;
+			var att = descriptor.attachments().get(attachmentIndex);
 			long img = ((VulkanGpuTexture) att.textureView().texture()).vkImage();
-			long attReads = (anyBlend || att.clearValue().isEmpty()) ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT_KHR : 0L;
+			long attReads = (anyBlend || att.clearValue() == null) ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT_KHR : 0L;
 			sync.writeImage(img, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR, attReads, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR);
 		}
 		sync.commitBatch(IrisBench.C_BARRIER_COMPOSITE);

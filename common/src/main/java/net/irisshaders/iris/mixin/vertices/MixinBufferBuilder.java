@@ -446,9 +446,9 @@ public abstract class MixinBufferBuilder implements VertexConsumer, BlockSensiti
 
 	@Unique
 	private static void iris$putNormals(long ptr, float nx, float ny, float nz) {
-		MemoryUtil.memPutByte(ptr, (byte) ((int) (Mth.clamp(nx, -1.0f, 1.0f) * 127.0f) & 0xFF));
-		MemoryUtil.memPutByte(ptr + 1L, (byte) ((int) (Mth.clamp(ny, -1.0f, 1.0f) * 127.0f) & 0xFF));
-		MemoryUtil.memPutByte(ptr + 2L, (byte) ((int) (Mth.clamp(nz, -1.0f, 1.0f) * 127.0f) & 0xFF));
+		MemoryUtil.memPutByte(ptr, (byte) ((int) (Math.clamp(nx, -1.0f, 1.0f) * 127.0f) & 0xFF));
+		MemoryUtil.memPutByte(ptr + 1L, (byte) ((int) (Math.clamp(ny, -1.0f, 1.0f) * 127.0f) & 0xFF));
+		MemoryUtil.memPutByte(ptr + 2L, (byte) ((int) (Math.clamp(nz, -1.0f, 1.0f) * 127.0f) & 0xFF));
 	}
 
 	@Inject(method = "addVertex(FFF)Lcom/mojang/blaze3d/vertex/VertexConsumer;", at = @At("RETURN"))
